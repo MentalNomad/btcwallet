@@ -61,6 +61,10 @@ type ZMQConfig struct {
 type bitcoindZMQEvents struct {
 	cfg *ZMQConfig
 
+	// btgActivationHeight selects the extended Core block encoding. Nil
+	// preserves the Bitcoin decoder. It is copied from the chain parameters.
+	btgActivationHeight *uint32
+
 	// blockConn is the ZMQ connection we'll use to read raw block events.
 	blockConn *gozmq.Conn
 
@@ -99,7 +103,8 @@ var _ BitcoindEvents = (*bitcoindZMQEvents)(nil)
 // If bitcoind is on a version with the gettxspendingprevout RPC, we can omit
 // the mempool.
 func newBitcoindZMQEvents(cfg *ZMQConfig, client *rpcclient.Client,
-	bClient batchClient, hasRPC bool) (*bitcoindZMQEvents, error) {
+	bClient batchClient, hasRPC bool,
+	activationHeight *uint32) (*bitcoindZMQEvents, error) {
 
 	// Check polling config.
 	if cfg.MempoolPollingInterval == 0 {
@@ -157,15 +162,16 @@ func newBitcoindZMQEvents(cfg *ZMQConfig, client *rpcclient.Client,
 	}
 
 	zmqEvents := &bitcoindZMQEvents{
-		cfg:           cfg,
-		client:        client,
-		blockConn:     zmqBlockConn,
-		txConn:        zmqTxConn,
-		hasPrevoutRPC: hasRPC,
-		blockNtfns:    make(chan *wire.MsgBlock),
-		txNtfns:       make(chan *wire.MsgTx),
-		mempool:       newMempool(mCfg),
-		quit:          make(chan struct{}),
+		cfg:                 cfg,
+		btgActivationHeight: copyActivationHeight(activationHeight),
+		client:              client,
+		blockConn:           zmqBlockConn,
+		txConn:              zmqTxConn,
+		hasPrevoutRPC:       hasRPC,
+		blockNtfns:          make(chan *wire.MsgBlock),
+		txNtfns:             make(chan *wire.MsgTx),
+		mempool:             newMempool(mCfg),
+		quit:                make(chan struct{}),
 	}
 
 	return zmqEvents, nil
@@ -303,9 +309,8 @@ func (b *bitcoindZMQEvents) blockEventHandler() {
 		eventType := string(bufs[0])
 		switch eventType {
 		case rawBlockZMQCommand:
-			block := &wire.MsgBlock{}
-			r := bytes.NewReader(bufs[1])
-			if err := block.Deserialize(r); err != nil {
+			block, err := decodeBitcoindBlock(bufs[1], b.btgActivationHeight)
+			if err != nil {
 				log.Errorf("Unable to deserialize block: %v",
 					err)
 				continue

@@ -110,6 +110,10 @@ type BitcoindConn struct {
 	// client is the RPC client to the bitcoind node.
 	client *rpcclient.Client
 
+	// batchClient is owned by this connection as well, even though event
+	// subscribers also use it through their mempool interface.
+	batchClient *rpcclient.Client
+
 	// prunedBlockDispatcher handles all of the pruned block requests.
 	//
 	// NOTE: This is nil when the bitcoind node is not pruned.
@@ -137,6 +141,9 @@ type Dialer = func(string) (net.Conn, error)
 // If the remote node does not operate on the same bitcoin network as described
 // by the passed chain parameters, the connection will be disconnected.
 func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
+	if cfg == nil || cfg.ChainParams == nil {
+		return nil, errors.New("chain parameters required")
+	}
 	clientCfg := &rpcclient.ConnConfig{
 		Host:                 cfg.Host,
 		User:                 cfg.User,
@@ -145,16 +152,30 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 		DisableConnectOnNew:  true,
 		DisableTLS:           true,
 		HTTPPostMode:         true,
+		BTGActivationHeight:  copyActivationHeight(cfg.ChainParams.BTGActivationHeight),
 	}
 	client, err := rpcclient.New(clientCfg, nil)
 	if err != nil {
 		return nil, err
 	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			client.Shutdown()
+			client.WaitForShutdown()
+		}
+	}()
 
 	batchClient, err := rpcclient.NewBatch(clientCfg)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !transferred {
+			batchClient.Shutdown()
+			batchClient.WaitForShutdown()
+		}
+	}()
 
 	// Verify that the node is running on the expected network.
 	net, err := getCurrentNet(client)
@@ -172,6 +193,9 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unable to determine if bitcoind is "+
 			"pruned: %w", err)
+	}
+	if err := validateBTGBackend(client, cfg.ChainParams, chainInfo.Pruned); err != nil {
+		return nil, err
 	}
 
 	// Only initialize the PrunedBlockDispatcher when the connected bitcoind
@@ -198,6 +222,7 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 	bc := &BitcoindConn{
 		cfg:                   *cfg,
 		client:                client,
+		batchClient:           batchClient,
 		prunedBlockDispatcher: prunedBlockDispatcher,
 		rescanClients:         make(map[uint64]*BitcoindClient),
 		quit:                  make(chan struct{}),
@@ -208,6 +233,7 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 		return nil, err
 	}
 
+	transferred = true
 	return bc, nil
 }
 
@@ -250,6 +276,9 @@ func (c *BitcoindConn) Stop() {
 
 	close(c.quit)
 	c.client.Shutdown()
+	if c.batchClient != nil {
+		c.batchClient.Shutdown()
+	}
 
 	if err := c.events.Stop(); err != nil {
 		log.Errorf("error shutting down bitcoind events: %w", err)
@@ -260,6 +289,9 @@ func (c *BitcoindConn) Stop() {
 	}
 
 	c.client.WaitForShutdown()
+	if c.batchClient != nil {
+		c.batchClient.WaitForShutdown()
+	}
 	c.wg.Wait()
 }
 

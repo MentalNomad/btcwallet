@@ -917,7 +917,7 @@ func (c *BitcoindClient) reorg(currentBlock waddrmgr.BlockStamp,
 		}
 
 		currentBlock.Height--
-		currentBlock.Hash = currentHeader.PrevBlock
+		currentBlock.Hash = currentHeader.BlockHash()
 		currentBlock.Timestamp = currentHeader.Timestamp
 
 		// Store the correct block in our list in order to notify it

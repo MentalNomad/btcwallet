@@ -72,7 +72,13 @@ func NewBitcoindEventSubscriber(cfg *BitcoindConfig, client *rpcclient.Client,
 			"rpcpolling is disabled")
 	}
 
-	return newBitcoindZMQEvents(cfg.ZMQConfig, client, bClient, hasRPC)
+	var activationHeight *uint32
+	if cfg.ChainParams != nil {
+		activationHeight = cfg.ChainParams.BTGActivationHeight
+	}
+	return newBitcoindZMQEvents(
+		cfg.ZMQConfig, client, bClient, hasRPC, activationHeight,
+	)
 }
 
 // hasSpendingPrevoutRPC returns whether or not the bitcoind has the newer
