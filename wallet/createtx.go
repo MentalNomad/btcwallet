@@ -13,6 +13,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
@@ -302,6 +303,7 @@ func (w *Wallet) txToOutputs(outputs []*wire.TxOut,
 
 			err = validateMsgTx(
 				tx.Tx, tx.PrevScripts, tx.PrevInputValues,
+				w.chainParams,
 			)
 			if err != nil {
 				return err
@@ -508,7 +510,7 @@ func (w *Wallet) addrMgrWithChangeSource(dbtx walletdb.ReadWriteTx,
 // scripts from outputs redeemed by the transaction, in the same order they are
 // spent, must be passed in the prevScripts slice.
 func validateMsgTx(tx *wire.MsgTx, prevScripts [][]byte,
-	inputValues []btcutil.Amount) error {
+	inputValues []btcutil.Amount, chainParams ...*chaincfg.Params) error {
 
 	inputFetcher, err := txauthor.TXPrevOutFetcher(
 		tx, prevScripts, inputValues,
@@ -518,9 +520,15 @@ func validateMsgTx(tx *wire.MsgTx, prevScripts [][]byte,
 	}
 
 	hashCache := txscript.NewTxSigHashes(tx, inputFetcher)
+	verifyFlags := txscript.StandardVerifyFlags
+	if len(chainParams) > 0 && chainParams[0] != nil &&
+		chainParams[0].BTGActivationHeight != nil {
+
+		verifyFlags |= txscript.ScriptVerifyForkID
+	}
 	for i, prevScript := range prevScripts {
 		vm, err := txscript.NewEngine(
-			prevScript, tx, i, txscript.StandardVerifyFlags, nil,
+			prevScript, tx, i, verifyFlags, nil,
 			hashCache, int64(inputValues[i]), inputFetcher,
 		)
 		if err != nil {

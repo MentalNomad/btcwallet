@@ -92,9 +92,37 @@ func (w *Wallet) ComputeInputScript(tx *wire.MsgTx, output *wire.TxOut,
 	hashType txscript.SigHashType, tweaker PrivKeyTweaker) (wire.TxWitness,
 	[]byte, error) {
 
+	btgSigning := w.chainParams != nil &&
+		w.chainParams.BTGActivationHeight != nil
+	if btgSigning {
+		forkIDHashType := txscript.SigHashAll | txscript.SigHashForkID
+		if hashType != txscript.SigHashAll &&
+			hashType != forkIDHashType {
+
+			return nil, nil, fmt.Errorf("BTG wallet signing only supports " +
+				"SIGHASH_ALL with optional explicit ForkID")
+		}
+		if txscript.IsPayToTaproot(output.PkScript) {
+			return nil, nil, fmt.Errorf("Taproot wallet signing is not " +
+				"enabled for the BTG candidate")
+		}
+		if !txscript.IsPayToWitnessPubKeyHash(output.PkScript) &&
+			!txscript.IsPayToScriptHash(output.PkScript) {
+
+			return nil, nil, fmt.Errorf("BTG wallet signing only supports " +
+				"native and nested P2WPKH inputs")
+		}
+	}
+
 	walletAddr, witnessProgram, sigScript, err := w.ScriptForOutput(output)
 	if err != nil {
 		return nil, nil, err
+	}
+	if btgSigning && walletAddr.AddrType() != waddrmgr.WitnessPubKey &&
+		walletAddr.AddrType() != waddrmgr.NestedWitnessPubKey {
+
+		return nil, nil, fmt.Errorf("BTG wallet signing only supports " +
+			"native and nested P2WPKH inputs")
 	}
 
 	privKey, err := walletAddr.PrivKey()
@@ -125,11 +153,21 @@ func (w *Wallet) ComputeInputScript(tx *wire.MsgTx, output *wire.TxOut,
 		return witnessScript, nil, nil
 	}
 
-	// Generate a valid witness stack for the input.
-	witnessScript, err := txscript.WitnessSignature(
-		tx, sigHashes, inputIndex, output.Value, witnessProgram,
-		hashType, privKey, true,
-	)
+	// Generate a valid witness stack for the input. The BTG branch uses an
+	// explicit ForkID API; the generic Bitcoin API intentionally retains its
+	// existing digest semantics when no BTG activation context is present.
+	var witnessScript wire.TxWitness
+	if btgSigning {
+		witnessScript, err = txscript.WitnessSignatureForkID(
+			tx, sigHashes, inputIndex, output.Value, witnessProgram,
+			txscript.SigHashAll|txscript.SigHashForkID, privKey, true,
+		)
+	} else {
+		witnessScript, err = txscript.WitnessSignature(
+			tx, sigHashes, inputIndex, output.Value, witnessProgram,
+			hashType, privKey, true,
+		)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

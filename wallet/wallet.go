@@ -3631,6 +3631,13 @@ func (w *Wallet) SignTransaction(tx *wire.MsgTx, hashType txscript.SigHashType,
 	additionalPrevScripts map[wire.OutPoint][]byte,
 	additionalKeysByAddress map[string]*btcutil.WIF,
 	p2shRedeemScriptsByAddress map[string][]byte) ([]SignatureError, error) {
+	// This legacy API does not accept previous-output amounts, so it cannot
+	// safely construct the BTG ForkID BIP143 digest. Refuse BTG outright rather
+	// than falling through to generic Bitcoin SignTxOutput behavior.
+	if w.chainParams != nil && w.chainParams.BTGActivationHeight != nil {
+		return nil, errors.New("legacy SignTransaction does not support " +
+			"BTG ForkID signing")
+	}
 
 	var signErrors []SignatureError
 	err := walletdb.View(w.db, func(dbtx walletdb.ReadTx) error {

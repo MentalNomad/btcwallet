@@ -216,6 +216,8 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 	inputs := tx.TxIn
 	hashCache := txscript.NewTxSigHashes(tx, inputFetcher)
 	chainParams := secrets.ChainParams()
+	btgSigning := chainParams != nil &&
+		chainParams.BTGActivationHeight != nil
 
 	if len(inputs) != len(prevPkScripts) {
 		return errors.New("tx.TxIn and prevPkScripts slices must " +
@@ -225,6 +227,35 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 	for i := range inputs {
 		pkScript := prevPkScripts[i]
 
+		// The generic SignTxOutput fallback below does not construct the
+		// BTG ForkID digest. On BTG, only the explicitly supported native
+		// and nested P2WPKH witness-v0 inputs may be signed here.
+		if btgSigning {
+			switch {
+			case txscript.IsPayToWitnessPubKeyHash(pkScript):
+				if err := spendWitnessKeyHash(
+					inputs[i], pkScript, int64(inputValues[i]),
+					chainParams, secrets, tx, hashCache, i, true,
+				); err != nil {
+					return err
+				}
+
+			case txscript.IsPayToScriptHash(pkScript):
+				if err := spendNestedWitnessPubKeyHash(
+					inputs[i], pkScript, int64(inputValues[i]),
+					chainParams, secrets, tx, hashCache, i, true,
+				); err != nil {
+					return err
+				}
+
+			default:
+				return errors.New("BTG wallet signing only supports " +
+					"native and nested P2WPKH inputs")
+			}
+
+			continue
+		}
+
 		switch {
 		// If this is a p2sh output, who's script hash pre-image is a
 		// witness program, then we'll need to use a modified signing
@@ -233,7 +264,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		case txscript.IsPayToScriptHash(pkScript):
 			err := spendNestedWitnessPubKeyHash(
 				inputs[i], pkScript, int64(inputValues[i]),
-				chainParams, secrets, tx, hashCache, i,
+				chainParams, secrets, tx, hashCache, i, false,
 			)
 			if err != nil {
 				return err
@@ -242,7 +273,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		case txscript.IsPayToWitnessPubKeyHash(pkScript):
 			err := spendWitnessKeyHash(
 				inputs[i], pkScript, int64(inputValues[i]),
-				chainParams, secrets, tx, hashCache, i,
+				chainParams, secrets, tx, hashCache, i, false,
 			)
 			if err != nil {
 				return err
@@ -279,7 +310,8 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 // the input value in the sighash.
 func spendWitnessKeyHash(txIn *wire.TxIn, pkScript []byte,
 	inputValue int64, chainParams *chaincfg.Params, secrets SecretsSource,
-	tx *wire.MsgTx, hashCache *txscript.TxSigHashes, idx int) error {
+	tx *wire.MsgTx, hashCache *txscript.TxSigHashes, idx int,
+	useForkID bool) error {
 
 	// First obtain the key pair associated with this p2wkh address.
 	_, addrs, _, err := txscript.ExtractPkScriptAddrs(pkScript,
@@ -305,6 +337,11 @@ func spendWitnessKeyHash(txIn *wire.TxIn, pkScript []byte,
 	if err != nil {
 		return err
 	}
+	if useForkID && (!compressed ||
+		p2wkhAddr.EncodeAddress() != addrs[0].EncodeAddress()) {
+
+		return errors.New("BTG P2WPKH key does not match the witness output")
+	}
 
 	// With the concrete address type, we can now generate the
 	// corresponding witness program to be used to generate a valid witness
@@ -313,8 +350,18 @@ func spendWitnessKeyHash(txIn *wire.TxIn, pkScript []byte,
 	if err != nil {
 		return err
 	}
-	witnessScript, err := txscript.WitnessSignature(tx, hashCache, idx,
-		inputValue, witnessProgram, txscript.SigHashAll, privKey, true)
+	var witnessScript wire.TxWitness
+	if useForkID {
+		witnessScript, err = txscript.WitnessSignatureForkID(
+			tx, hashCache, idx, inputValue, witnessProgram,
+			txscript.SigHashAll|txscript.SigHashForkID, privKey, true,
+		)
+	} else {
+		witnessScript, err = txscript.WitnessSignature(
+			tx, hashCache, idx, inputValue, witnessProgram,
+			txscript.SigHashAll, privKey, true,
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -370,7 +417,8 @@ func spendTaprootKey(txIn *wire.TxIn, pkScript []byte,
 // digest algorithm defined in BIP0143 includes the input value in the sighash.
 func spendNestedWitnessPubKeyHash(txIn *wire.TxIn, pkScript []byte,
 	inputValue int64, chainParams *chaincfg.Params, secrets SecretsSource,
-	tx *wire.MsgTx, hashCache *txscript.TxSigHashes, idx int) error {
+	tx *wire.MsgTx, hashCache *txscript.TxSigHashes, idx int,
+	useForkID bool) error {
 
 	// First we need to obtain the key pair related to this p2sh output.
 	_, addrs, _, err := txscript.ExtractPkScriptAddrs(pkScript,
@@ -403,6 +451,20 @@ func spendNestedWitnessPubKeyHash(txIn *wire.TxIn, pkScript []byte,
 	if err != nil {
 		return err
 	}
+	if useForkID && !compressed {
+		return errors.New("BTG nested P2WPKH requires a compressed key")
+	}
+	if useForkID {
+		witnessAddr, err := btcutil.NewAddressScriptHash(
+			witnessProgram, chainParams,
+		)
+		if err != nil {
+			return err
+		}
+		if witnessAddr.EncodeAddress() != addrs[0].EncodeAddress() {
+			return errors.New("BTG P2SH input is not a nested P2WPKH output")
+		}
+	}
 	bldr := txscript.NewScriptBuilder()
 	bldr.AddData(witnessProgram)
 	sigScript, err := bldr.Script()
@@ -413,8 +475,19 @@ func spendNestedWitnessPubKeyHash(txIn *wire.TxIn, pkScript []byte,
 
 	// With the sigScript in place, we'll next generate the proper witness
 	// that'll allow us to spend the p2wkh output.
-	witnessScript, err := txscript.WitnessSignature(tx, hashCache, idx,
-		inputValue, witnessProgram, txscript.SigHashAll, privKey, compressed)
+	var witnessScript wire.TxWitness
+	if useForkID {
+		witnessScript, err = txscript.WitnessSignatureForkID(
+			tx, hashCache, idx, inputValue, witnessProgram,
+			txscript.SigHashAll|txscript.SigHashForkID,
+			privKey, compressed,
+		)
+	} else {
+		witnessScript, err = txscript.WitnessSignature(
+			tx, hashCache, idx, inputValue, witnessProgram,
+			txscript.SigHashAll, privKey, compressed,
+		)
+	}
 	if err != nil {
 		return err
 	}

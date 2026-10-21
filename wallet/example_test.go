@@ -16,6 +16,12 @@ var defaultDBTimeout = 10 * time.Second
 
 // testWallet creates a test wallet and unlocks it.
 func testWallet(t *testing.T) (*Wallet, func()) {
+	return testWalletWithParams(t, &chaincfg.TestNet3Params)
+}
+
+func testWalletWithParams(t *testing.T,
+	params *chaincfg.Params) (*Wallet, func()) {
+
 	// Set up a wallet.
 	dir := t.TempDir()
 
@@ -28,7 +34,7 @@ func testWallet(t *testing.T) (*Wallet, func()) {
 	privPass := []byte("world")
 
 	loader := NewLoader(
-		&chaincfg.TestNet3Params, dir, true, defaultDBTimeout, 250,
+		params, dir, true, defaultDBTimeout, 250,
 		WithWalletSyncRetryInterval(10*time.Millisecond),
 	)
 	w, err := loader.CreateNewWallet(pubPass, privPass, seed, time.Now())
