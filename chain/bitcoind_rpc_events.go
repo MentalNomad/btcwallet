@@ -1,10 +1,12 @@
 package chain
 
 import (
+	"fmt"
 	"math/rand"
 	"sync"
 	"time"
 
+	"github.com/btcsuite/btcd/btcjson"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/rpcclient"
 	"github.com/btcsuite/btcd/wire"
@@ -70,6 +72,82 @@ type bitcoindRPCPollingEvents struct {
 	quit chan struct{}
 }
 
+// blockPollingClient contains the RPC methods used to detect and retrieve
+// block-tip changes. Keeping this seam small allows transitions to be tested
+// without starting a node.
+type blockPollingClient interface {
+	GetBlockChainInfo() (*btcjson.GetBlockChainInfoResult, error)
+	GetBlockHash(int64) (*chainhash.Hash, error)
+	GetBlock(*chainhash.Hash) (*wire.MsgBlock, error)
+}
+
+// blockPollState tracks the last tip represented by block notifications.
+type blockPollState struct {
+	height int32
+	hash   chainhash.Hash
+}
+
+// poll returns all blocks after the current height on extensions. If the tip
+// changes without extending past the prior height, it returns the new tip as
+// a reorg trigger. The caller commits the returned cursor after delivery.
+func (s *blockPollState) poll(client blockPollingClient) ([]*wire.MsgBlock,
+	int32, chainhash.Hash, error) {
+	info, err := client.GetBlockChainInfo()
+	if err != nil {
+		return nil, s.height, s.hash, err
+	}
+
+	bestHash, err := chainhash.NewHashFromStr(info.BestBlockHash)
+	if err != nil {
+		return nil, s.height, s.hash, fmt.Errorf(
+			"decode best block hash: %w", err,
+		)
+	}
+
+	if info.Blocks == s.height && *bestHash == s.hash {
+		return nil, s.height, s.hash, nil
+	}
+
+	if info.Blocks > s.height {
+		var blocks []*wire.MsgBlock
+		nextHeight := s.height
+		nextHash := s.hash
+		for height := s.height + 1; height <= info.Blocks; height++ {
+			blockHash, err := client.GetBlockHash(int64(height))
+			if err != nil {
+				return blocks, nextHeight, nextHash, fmt.Errorf(
+					"retrieve block hash at height %d: %w", height,
+					err,
+				)
+			}
+
+			block, err := client.GetBlock(blockHash)
+			if err != nil {
+				return blocks, nextHeight, nextHash, fmt.Errorf(
+					"retrieve block %v: %w", blockHash, err,
+				)
+			}
+
+			blocks = append(blocks, block)
+			nextHeight = height
+			nextHash = block.BlockHash()
+		}
+
+		return blocks, nextHeight, nextHash, nil
+	}
+
+	// The height is unchanged or lower but the tip hash differs. Fetching the
+	// new best block lets the chain client rewind to the common ancestor.
+	block, err := client.GetBlock(bestHash)
+	if err != nil {
+		return nil, s.height, s.hash, fmt.Errorf(
+			"retrieve changed best block %v: %w", bestHash, err,
+		)
+	}
+
+	return []*wire.MsgBlock{block}, info.Blocks, *bestHash, nil
+}
+
 // Ensure bitcoindRPCPollingEvents implements the BitcoinEvents interface at
 // compile time.
 var _ BitcoindEvents = (*bitcoindRPCPollingEvents)(nil)
@@ -133,8 +211,13 @@ func (b *bitcoindRPCPollingEvents) Start() error {
 		return err
 	}
 
+	bestHash, err := chainhash.NewHashFromStr(info.BestBlockHash)
+	if err != nil {
+		return err
+	}
+
 	b.wg.Add(2)
-	go b.blockEventHandlerRPC(info.Blocks)
+	go b.blockEventHandlerRPC(info.Blocks, *bestHash)
 	go b.txEventHandlerRPC()
 	return nil
 }
@@ -180,58 +263,26 @@ func (b *bitcoindRPCPollingEvents) LookupInputSpend(
 
 // blockEventHandlerRPC is a goroutine that uses the rpc client to check if we
 // have a new block every so often.
-func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32) {
+func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32,
+	startHash chainhash.Hash) {
 	defer b.wg.Done()
 
 	ticker := time.NewTicker(b.cfg.BlockPollingInterval)
 	defer ticker.Stop()
 
-	height := startHeight
+	state := blockPollState{height: startHeight, hash: startHash}
 	log.Infof("Started polling for new bitcoind blocks via RPC at "+
-		"height %d", height)
+		"height %d", state.height)
 
 	for {
 		select {
 		case <-ticker.C:
-			// At every interval, we poll to see if there's a block
-			// with a height that exceeds the height that we
-			// previously recorded.
-			info, err := b.client.GetBlockChainInfo()
+			blocks, height, hash, err := state.poll(b.client)
 			if err != nil {
-				log.Errorf("Unable to retrieve best block: "+
-					"%v", err)
-				continue
+				log.Errorf("Unable to retrieve chain update: %v", err)
 			}
 
-			// If the block isn't new, we continue and wait for the
-			// next interval tick. In order to replicate the
-			// behaviour of the zmq block subscription, we only do
-			// a height based check here. We only deliver
-			// notifications if the new block has a height above the
-			// one we previously saw. The caller is left to
-			// determine if there has been a reorg.
-			if info.Blocks <= height {
-				continue
-			}
-
-			// Since we do a height based check, we send
-			// notifications for each block with a height between
-			// the last height we recorded and the new height.
-			for i := height + 1; i <= info.Blocks; i++ {
-				newHash, err := b.client.GetBlockHash(int64(i))
-				if err != nil {
-					log.Errorf("Unable to retrieve "+
-						"block hash: %v", err)
-					continue
-				}
-
-				newBlock, err := b.client.GetBlock(newHash)
-				if err != nil {
-					log.Errorf("Unable to retrieve "+
-						"block: %v", err)
-					continue
-				}
-
+			for _, newBlock := range blocks {
 				// notify the client of the new block.
 				select {
 				case b.blockNtfns <- newBlock:
@@ -244,9 +295,10 @@ func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32) {
 				// this new block, since they are no longer in
 				// the mempool.
 				b.mempool.Clean(newBlock.Transactions)
-
-				height++
 			}
+
+			state.height = height
+			state.hash = hash
 
 		case <-b.quit:
 			return

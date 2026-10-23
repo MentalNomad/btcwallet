@@ -694,10 +694,22 @@ func (c *BitcoindClient) ntfnHandler() {
 			}
 
 			// Otherwise, we've encountered a reorg.
-			if err := c.reorg(bestBlock, newBlock); err != nil {
-				log.Errorf("Unable to process chain reorg: %v",
-					err)
+			retryTicker := time.NewTicker(time.Second)
+			bestBlock, err := retryReorg(
+				bestBlock, newBlock, c, c.onBlockDisconnected,
+				func(block *wire.MsgBlock, height int32) {
+					c.filterBlock(block, height, true)
+				}, retryTicker.C, c.quit, func(err error) {
+					log.Errorf("Unable to process chain reorg; retrying: %v", err)
+				},
+			)
+			retryTicker.Stop()
+			if err != nil {
+				return
 			}
+			c.bestBlockMtx.Lock()
+			c.bestBlock = bestBlock
+			c.bestBlockMtx.Unlock()
 		case <-c.quit:
 			return
 		}
@@ -846,128 +858,192 @@ func (c *BitcoindClient) onRescanFinished(hash *chainhash.Hash, height int32,
 // finds a common ancestor and notify all the new blocks since then.
 func (c *BitcoindClient) reorg(currentBlock waddrmgr.BlockStamp,
 	reorgBlock *wire.MsgBlock) error {
-
-	// Retrieve the best known height based on the block which caused the
-	// reorg. This way, we can preserve the chain of blocks we need to
-	// retrieve.
-	bestHash := reorgBlock.BlockHash()
-	bestHeight, err := c.GetBlockHeight(&bestHash)
+	bestBlock, err := processReorg(
+		currentBlock, reorgBlock, c, c.onBlockDisconnected,
+		func(block *wire.MsgBlock, height int32) {
+			c.filterBlock(block, height, true)
+		},
+	)
 	if err != nil {
-		return fmt.Errorf("unable to get block height for %v: %w",
+		return err
+	}
+
+	c.bestBlockMtx.Lock()
+	c.bestBlock = bestBlock
+	c.bestBlockMtx.Unlock()
+
+	return nil
+}
+
+type reorgBlockSource interface {
+	GetBlockHeight(*chainhash.Hash) (int32, error)
+	GetBlock(*chainhash.Hash) (*wire.MsgBlock, error)
+	GetBlockHeader(*chainhash.Hash) (*wire.BlockHeader, error)
+}
+
+type blockAtHeight struct {
+	block     *wire.MsgBlock
+	height    int32
+	hash      chainhash.Hash
+	timestamp time.Time
+}
+
+// processReorg finds the common ancestor of the client's current tip and a
+// newly observed best-chain tip, then emits disconnects and connects in chain
+// order. It handles replacement branches shorter than the current branch as
+// well as same-height and longer replacements.
+func processReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
+	source reorgBlockSource,
+	onDisconnect func(*chainhash.Hash, int32, time.Time),
+	onConnect func(*wire.MsgBlock, int32)) (waddrmgr.BlockStamp, error) {
+
+	bestHash := reorgBlock.BlockHash()
+	bestHeight, err := source.GetBlockHeight(&bestHash)
+	if err != nil {
+		return currentBlock, fmt.Errorf("unable to get block height for %v: %w",
 			bestHash, err)
 	}
 
 	log.Debugf("Possible reorg at block: height=%v, hash=%v", bestHeight,
 		bestHash)
 
-	if bestHeight < currentBlock.Height {
-		log.Debugf("Detected multiple reorgs: best_height=%v below "+
-			"current_height=%v", bestHeight, currentBlock.Height)
-		return nil
-	}
+	oldHash := currentBlock.Hash
+	oldHeight := currentBlock.Height
+	oldTime := currentBlock.Timestamp
+	newBlock := reorgBlock
+	newHeight := bestHeight
+	var blocksToDisconnect []blockAtHeight
+	var blocksToConnect []blockAtHeight
 
-	// We'll now keep track of all the blocks known to the *chain*, starting
-	// from the best block known to us until the best block in the chain.
-	// This will let us fast-forward despite any future reorgs.
-	blocksToNotify := list.New()
-	blocksToNotify.PushFront(reorgBlock)
-	previousBlock := reorgBlock.Header.PrevBlock
-	for i := bestHeight - 1; i >= currentBlock.Height; i-- {
-		block, err := c.GetBlock(&previousBlock)
-		if err != nil {
-			return fmt.Errorf("unable to get block %v: %w",
-				previousBlock, err)
+	// Disconnect old blocks until both tips are at the same height.
+	for oldHeight > newHeight {
+		if oldHeight == 0 {
+			return currentBlock, fmt.Errorf("reorg passed genesis")
 		}
-		blocksToNotify.PushFront(block)
-		previousBlock = block.Header.PrevBlock
+
+		oldHeader, err := source.GetBlockHeader(&oldHash)
+		if err != nil {
+			return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
+				oldHash, err)
+		}
+
+		blocksToDisconnect = append(blocksToDisconnect, blockAtHeight{
+			hash: oldHash, height: oldHeight, timestamp: oldTime,
+		})
+		oldHash = oldHeader.PrevBlock
+		oldHeight--
+		if oldHeight >= 0 {
+			parentHeader, err := source.GetBlockHeader(&oldHash)
+			if err != nil {
+				return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
+					oldHash, err)
+			}
+			oldTime = parentHeader.Timestamp
+		}
 	}
 
-	// Rewind back to the last common ancestor block using the previous
-	// block hash from each header to avoid any race conditions. If we
-	// encounter more reorgs, they'll be queued and we'll repeat the cycle.
-	//
-	// We'll start by retrieving the header to the best block known to us.
-	currentHeader, err := c.GetBlockHeader(&currentBlock.Hash)
-	if err != nil {
-		return fmt.Errorf("unable to get block header for %v: %w",
-			currentBlock.Hash, err)
+	// Collect candidate blocks while bringing its tip to the old height.
+	for newHeight > oldHeight {
+		blocksToConnect = append(blocksToConnect, blockAtHeight{
+			block: newBlock, height: newHeight,
+		})
+		if newHeight == 0 {
+			return currentBlock, fmt.Errorf("candidate chain passed genesis")
+		}
+
+		parentHash := newBlock.Header.PrevBlock
+		newBlock, err = source.GetBlock(&parentHash)
+		if err != nil {
+			return currentBlock, fmt.Errorf("unable to get block %v: %w",
+				parentHash, err)
+		}
+		newHeight--
 	}
 
-	// Then, we'll walk backwards in the chain until we find our common
-	// ancestor.
-	for previousBlock != currentHeader.PrevBlock {
-		// Since the previous hashes don't match, the current block has
-		// been reorged out of the chain, so we should send a
-		// BlockDisconnected notification for it.
-		log.Debugf("Disconnecting block: height=%v, hash=%v",
-			currentBlock.Height, currentBlock.Hash)
+	// Walk both branches until their hashes match. The matching block remains
+	// connected; only blocks above it are reported as disconnected/connected.
+	for oldHash != newBlock.BlockHash() {
+		if oldHeight == 0 {
+			return currentBlock, fmt.Errorf("reorg branches do not share genesis")
+		}
 
-		c.onBlockDisconnected(
-			&currentBlock.Hash, currentBlock.Height,
-			currentBlock.Timestamp,
+		oldHeader, err := source.GetBlockHeader(&oldHash)
+		if err != nil {
+			return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
+				oldHash, err)
+		}
+
+		blocksToDisconnect = append(blocksToDisconnect, blockAtHeight{
+			hash: oldHash, height: oldHeight, timestamp: oldTime,
+		})
+		oldHash = oldHeader.PrevBlock
+		oldHeight--
+		if oldHeight >= 0 {
+			parentHeader, err := source.GetBlockHeader(&oldHash)
+			if err != nil {
+				return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
+					oldHash, err)
+			}
+			oldTime = parentHeader.Timestamp
+		}
+
+		blocksToConnect = append(blocksToConnect, blockAtHeight{
+			block: newBlock, height: newHeight,
+		})
+		if newHeight == 0 {
+			return currentBlock, fmt.Errorf("candidate chain passed genesis")
+		}
+
+		parentHash := newBlock.Header.PrevBlock
+		newBlock, err = source.GetBlock(&parentHash)
+		if err != nil {
+			return currentBlock, fmt.Errorf("unable to get block %v: %w",
+				parentHash, err)
+		}
+		newHeight--
+	}
+
+	bestBlock := waddrmgr.BlockStamp{
+		Hash: oldHash, Height: oldHeight, Timestamp: oldTime,
+	}
+	for _, block := range blocksToDisconnect {
+		hash := block.hash
+		log.Debugf("Disconnecting block: height=%v, hash=%v", block.height, hash)
+		onDisconnect(&hash, block.height, block.timestamp)
+	}
+	for i := len(blocksToConnect) - 1; i >= 0; i-- {
+		block := blocksToConnect[i]
+		onConnect(block.block, block.height)
+		bestBlock = waddrmgr.BlockStamp{
+			Hash: block.block.BlockHash(), Height: block.height,
+			Timestamp: block.block.Header.Timestamp,
+		}
+	}
+
+	return bestBlock, nil
+}
+
+// retryReorg retains a failed notification and retries it until chain reads
+// succeed or shutdown is requested. No callback is emitted on a failed read.
+func retryReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
+	source reorgBlockSource,
+	onDisconnect func(*chainhash.Hash, int32, time.Time),
+	onConnect func(*wire.MsgBlock, int32), retry <-chan time.Time,
+	quit <-chan struct{}, onError func(error)) (waddrmgr.BlockStamp, error) {
+	for {
+		bestBlock, err := processReorg(
+			currentBlock, reorgBlock, source, onDisconnect, onConnect,
 		)
-
-		// Our current block should now reflect the previous one to
-		// continue the common ancestor search.
-		prevBlock := &currentHeader.PrevBlock
-		currentHeader, err = c.GetBlockHeader(prevBlock)
-		if err != nil {
-			return fmt.Errorf("unable to get block header for %v: %w",
-				prevBlock, err)
+		if err == nil {
+			return bestBlock, nil
 		}
-
-		currentBlock.Height--
-		currentBlock.Hash = currentHeader.BlockHash()
-		currentBlock.Timestamp = currentHeader.Timestamp
-
-		// Store the correct block in our list in order to notify it
-		// once we've found our common ancestor.
-		block, err := c.GetBlock(&previousBlock)
-		if err != nil {
-			return fmt.Errorf("unable to get block %v: %w",
-				previousBlock, err)
+		onError(err)
+		select {
+		case <-retry:
+		case <-quit:
+			return currentBlock, err
 		}
-		blocksToNotify.PushFront(block)
-		previousBlock = block.Header.PrevBlock
 	}
-
-	// Disconnect the last block from the old chain. Since the previous
-	// block remains the same between the old and new chains, the tip will
-	// now be the last common ancestor.
-	log.Debugf("Disconnecting block: height=%v, hash=%v",
-		currentBlock.Height, currentBlock.Hash)
-
-	c.onBlockDisconnected(
-		&currentBlock.Hash, currentBlock.Height, currentHeader.Timestamp,
-	)
-
-	currentBlock.Height--
-
-	// Now we fast-forward to the new block, notifying along the way.
-	for blocksToNotify.Front() != nil {
-		nextBlock := blocksToNotify.Front().Value.(*wire.MsgBlock)
-		nextHeight := currentBlock.Height + 1
-		nextHash := nextBlock.BlockHash()
-		nextHeader, err := c.GetBlockHeader(&nextHash)
-		if err != nil {
-			return fmt.Errorf("unable to get block header for %v: %w",
-				nextHash, err)
-		}
-
-		_ = c.filterBlock(nextBlock, nextHeight, true)
-
-		currentBlock.Height = nextHeight
-		currentBlock.Hash = nextHash
-		currentBlock.Timestamp = nextHeader.Timestamp
-
-		blocksToNotify.Remove(blocksToNotify.Front())
-	}
-
-	c.bestBlockMtx.Lock()
-	c.bestBlock = currentBlock
-	c.bestBlockMtx.Unlock()
-
-	return nil
 }
 
 // FilterBlocks scans the blocks contained in the FilterBlocksRequest for any
