@@ -209,6 +209,81 @@ func TestCatchUpHashesMaturesOutputLocks(t *testing.T) {
 	require.Equal(t, int32(catchUpHeight), w.Manager.SyncedTo().Height)
 }
 
+// TestDisconnectBlockKeepsPredecessorHash exercises consecutive detachments.
+// A zero synced hash after the first disconnect causes the next block to be
+// skipped, leaving its mined transactions behind on a replacement branch.
+func TestDisconnectBlockKeepsPredecessorHash(t *testing.T) {
+	t.Parallel()
+
+	w, cleanup := testWallet(t)
+	defer cleanup()
+	w.SetChainSynced(true)
+
+	stamp := time.Unix(1234, 0)
+	w.chainClient.(*mockChainClient).getBlockHeader = &wire.BlockHeader{
+		Timestamp: stamp,
+	}
+	genesis := w.Manager.SyncedTo()
+	first := wtxmgr.BlockMeta{
+		Block: wtxmgr.Block{Hash: chainhash.Hash{1}, Height: 1},
+		Time:  stamp,
+	}
+	second := wtxmgr.BlockMeta{
+		Block: wtxmgr.Block{Hash: chainhash.Hash{2}, Height: 2},
+		Time:  stamp,
+	}
+	tx := wire.NewMsgTx(2)
+	tx.AddTxIn(&wire.TxIn{PreviousOutPoint: wire.OutPoint{
+		Hash: chainhash.Hash{9}, Index: 0,
+	}})
+	tx.AddTxOut(&wire.TxOut{Value: 1000, PkScript: []byte{0x51}})
+	record, err := wtxmgr.NewTxRecordFromMsgTx(tx, stamp)
+	require.NoError(t, err)
+
+	err = walletdb.Update(w.db, func(dbtx walletdb.ReadWriteTx) error {
+		if err := w.connectBlock(dbtx, first); err != nil {
+			return err
+		}
+		if err := w.TxStore.InsertTx(
+			dbtx.ReadWriteBucket(wtxmgrNamespaceKey), record, &first,
+		); err != nil {
+			return err
+		}
+		return w.connectBlock(dbtx, second)
+	})
+	require.NoError(t, err)
+	require.Equal(t, second.Hash, w.Manager.SyncedTo().Hash)
+
+	err = walletdb.Update(w.db, func(dbtx walletdb.ReadWriteTx) error {
+		return w.disconnectBlock(dbtx, second)
+	})
+	require.NoError(t, err)
+	require.Equal(t, first.Hash, w.Manager.SyncedTo().Hash)
+
+	err = walletdb.Update(w.db, func(dbtx walletdb.ReadWriteTx) error {
+		return w.disconnectBlock(dbtx, first)
+	})
+	require.NoError(t, err)
+	require.Equal(t, genesis.Hash, w.Manager.SyncedTo().Hash)
+	require.Equal(t, genesis.Height, w.Manager.SyncedTo().Height)
+
+	err = walletdb.View(w.db, func(dbtx walletdb.ReadTx) error {
+		ns := dbtx.ReadBucket(wtxmgrNamespaceKey)
+		unmined, err := w.TxStore.UniqueTxDetails(ns, &record.Hash, nil)
+		if err != nil {
+			return err
+		}
+		require.NotNil(t, unmined)
+		mined, err := w.TxStore.UniqueTxDetails(ns, &record.Hash, &first.Block)
+		if err != nil {
+			return err
+		}
+		require.Nil(t, mined)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
 // mockBirthdayStore is a mock in-memory implementation of the birthdayStore interface
 // that will be used for the birthday block sanity check tests.
 type mockBirthdayStore struct {

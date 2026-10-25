@@ -265,6 +265,13 @@ func (b *bitcoindRPCPollingEvents) LookupInputSpend(
 // have a new block every so often.
 func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32,
 	startHash chainhash.Hash) {
+	b.blockEventHandlerRPCWithClient(b.client, startHeight, startHash)
+}
+
+// blockEventHandlerRPCWithClient runs the production polling loop against a
+// small RPC seam so queue delivery and cursor commits can be verified.
+func (b *bitcoindRPCPollingEvents) blockEventHandlerRPCWithClient(
+	client blockPollingClient, startHeight int32, startHash chainhash.Hash) {
 	defer b.wg.Done()
 
 	ticker := time.NewTicker(b.cfg.BlockPollingInterval)
@@ -277,7 +284,7 @@ func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32,
 	for {
 		select {
 		case <-ticker.C:
-			blocks, height, hash, err := state.poll(b.client)
+			blocks, height, hash, err := state.poll(client)
 			if err != nil {
 				log.Errorf("Unable to retrieve chain update: %v", err)
 			}
