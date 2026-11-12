@@ -33,6 +33,12 @@ var (
 // BitcoindClient represents a persistent client connection to a bitcoind server
 // for information regarding the current best block chain.
 type BitcoindClient struct {
+	// outboundPermit gates this client's transaction sends. It is set once
+	// before Start so the wallet retains the concrete client type needed by
+	// backend-specific startup paths.
+	outboundMu     sync.RWMutex
+	outboundPermit OutboundPermit
+
 	// notifyBlocks signals whether the client is sending block
 	// notifications to the caller. This must be used atomically.
 	notifyBlocks uint32
@@ -110,6 +116,89 @@ type BitcoindClient struct {
 // A compile-time check to ensure that BitcoindClient satisfies the
 // chain.Interface interface.
 var _ Interface = (*BitcoindClient)(nil)
+
+// OutboundPermit checks a complete transaction set and returns a release
+// function held through the underlying RPC call. An error means this client
+// did not submit the transaction set.
+type OutboundPermit func([]*wire.MsgTx) (func(), error)
+
+// SetOutboundPermit installs a one-use send policy before this client starts.
+// Refusing replacement prevents a later caller from silently removing it.
+func (c *BitcoindClient) SetOutboundPermit(permit OutboundPermit) error {
+	if permit == nil {
+		return errors.New("nil outbound permit")
+	}
+	c.outboundMu.Lock()
+	defer c.outboundMu.Unlock()
+	if c.outboundPermit != nil || atomic.LoadInt32(&c.started) != 0 {
+		return errors.New("outbound permit already set or client started")
+	}
+	c.outboundPermit = permit
+	return nil
+}
+
+func (c *BitcoindClient) beginOutbound(
+	txns []*wire.MsgTx) (func(), error) {
+
+	c.outboundMu.RLock()
+	permit := c.outboundPermit
+	c.outboundMu.RUnlock()
+	if permit == nil {
+		return func() {}, nil
+	}
+	release, err := permit(txns)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		// Return this directly, before RPC error mapping. The wallet must
+		// recognize a local deferral and keep its unmined record.
+		return nil, fmt.Errorf("%w: %w", ErrOutboundDeferred, err)
+	}
+	if release == nil {
+		return nil, ErrOutboundDeferred
+	}
+	return release, nil
+}
+
+// snapshotOutbound gives the policy and RPC independent deep copies. A
+// policy may inspect or accidentally mutate its copy without changing the
+// exact bytes subsequently submitted to Core.
+func snapshotOutbound(txns []*wire.MsgTx) (send, policy []*wire.MsgTx,
+	err error) {
+
+	send = make([]*wire.MsgTx, len(txns))
+	policy = make([]*wire.MsgTx, len(txns))
+	for i, tx := range txns {
+		if tx == nil {
+			return nil, nil, ErrInvalidParam
+		}
+		send[i] = tx.Copy()
+		policy[i] = send[i].Copy()
+	}
+	return send, policy, nil
+}
+
+// sameOutboundSnapshots checks that the policy approved exactly the bytes
+// retained for Core, including witness and package member order.
+func sameOutboundSnapshots(send, policy []*wire.MsgTx) bool {
+	if len(send) != len(policy) {
+		return false
+	}
+	for i := range send {
+		if send[i] == nil || policy[i] == nil {
+			return false
+		}
+		var sendBytes, policyBytes bytes.Buffer
+		if send[i].Serialize(&sendBytes) != nil ||
+			policy[i].Serialize(&policyBytes) != nil ||
+			!bytes.Equal(sendBytes.Bytes(), policyBytes.Bytes()) {
+
+			return false
+		}
+	}
+	return true
+}
 
 // BackEnd returns the name of the driver.
 func (c *BitcoindClient) BackEnd() string {
@@ -217,7 +306,28 @@ func (c *BitcoindClient) GetTxOut(txHash *chainhash.Hash, index uint32,
 func (c *BitcoindClient) SendRawTransaction(tx *wire.MsgTx,
 	allowHighFees bool) (*chainhash.Hash, error) {
 
-	txid, err := c.chainConn.client.SendRawTransaction(tx, allowHighFees)
+	if tx == nil {
+		return nil, ErrInvalidParam
+	}
+	// Both copies begin with the same bytes; the policy cannot mutate the
+	// copy retained for the RPC.
+	sendTxns, policyTxns, err := snapshotOutbound([]*wire.MsgTx{tx})
+	if err != nil {
+		return nil, err
+	}
+	release, err := c.beginOutbound(policyTxns)
+	if err != nil {
+		return nil, err
+	}
+	if !sameOutboundSnapshots(sendTxns, policyTxns) {
+		release()
+		return nil, ErrOutboundDeferred
+	}
+	defer release()
+
+	txid, err := c.chainConn.client.SendRawTransaction(
+		sendTxns[0], allowHighFees,
+	)
 	if err != nil {
 		return nil, c.MapRPCErr(err)
 	}
@@ -280,6 +390,31 @@ func (c *BitcoindClient) TestMempoolAccept(txns []*wire.MsgTx,
 func (c *BitcoindClient) SubmitPackage(txns []*wire.MsgTx,
 	maxFeeRate *float64) (*btcjson.SubmitPackageResult, error) {
 
+	// Snapshot every package member before the permit checks it. Separate
+	// copies are retained for the RPC below.
+	if len(txns) == 0 {
+		return nil, fmt.Errorf("%w: no transactions provided",
+			rpcclient.ErrInvalidParam)
+	}
+	if len(txns) > maxPackageTxns {
+		return nil, fmt.Errorf("%w: too many transactions provided",
+			rpcclient.ErrInvalidParam)
+	}
+	signedTxns, policyTxns, err := snapshotOutbound(txns)
+	if err != nil {
+		return nil, fmt.Errorf("%w: nil transaction",
+			rpcclient.ErrInvalidParam)
+	}
+	release, err := c.beginOutbound(policyTxns)
+	if err != nil {
+		return nil, err
+	}
+	if !sameOutboundSnapshots(signedTxns, policyTxns) {
+		release()
+		return nil, ErrOutboundDeferred
+	}
+	defer release()
+
 	// Gate on the backend version so an unsupported backend returns a
 	// typed ErrBackendVersion rather than a raw method-not-found error the
 	// caller would have to string-match. submitpackage and
@@ -295,22 +430,10 @@ func (c *BitcoindClient) SubmitPackage(txns []*wire.MsgTx,
 			version)
 	}
 
-	// A package must contain at least one transaction (the child) and at
-	// most maxPackageTxns.
-	if len(txns) == 0 {
-		return nil, fmt.Errorf("%w: no transactions provided",
-			rpcclient.ErrInvalidParam)
-	}
-
-	if len(txns) > maxPackageTxns {
-		return nil, fmt.Errorf("%w: too many transactions provided",
-			rpcclient.ErrInvalidParam)
-	}
-
 	// Serialize each transaction to a hex string, preserving the
 	// topological order (parents first, child last) the caller provides.
-	rawTxns := make([]string, 0, len(txns))
-	for _, tx := range txns {
+	rawTxns := make([]string, 0, len(signedTxns))
+	for _, tx := range signedTxns {
 		buf := bytes.NewBuffer(make([]byte, 0, tx.SerializeSize()))
 
 		err := tx.Serialize(buf)
@@ -592,9 +715,14 @@ func (c *BitcoindClient) Rescan(blockHash *chainhash.Hash,
 //
 // NOTE: This is part of the chain.Interface interface.
 func (c *BitcoindClient) Start(_ context.Context) error {
+	// Serialize startup with one-time outbound policy installation. A
+	// policy installed after the wallet starts could miss a cold resend.
+	c.outboundMu.Lock()
 	if !atomic.CompareAndSwapInt32(&c.started, 0, 1) {
+		c.outboundMu.Unlock()
 		return nil
 	}
+	c.outboundMu.Unlock()
 
 	// Start the notification queue and immediately dispatch a
 	// ClientConnected notification to the caller. This is needed as some of
