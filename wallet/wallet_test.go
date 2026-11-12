@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -13,12 +14,50 @@ import (
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/wire"
+	"github.com/btcsuite/btcwallet/chain"
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/btcsuite/btcwallet/walletdb"
 	"github.com/btcsuite/btcwallet/wtxmgr"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 )
+
+// TestResendUnminedDeferredRetainsRecord checks that a local outbound fence
+// can defer a cold resend without removing the transaction from wallet state.
+// An ordinary backend rejection keeps the existing removal behavior.
+func TestResendUnminedDeferredRetainsRecord(t *testing.T) {
+	w, cleanup := testWallet(t)
+	defer cleanup()
+	rec, err := wtxmgr.NewTxRecord(TstSerializedTx, time.Now())
+	require.NoError(t, err)
+	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
+		ns := tx.ReadWriteBucket(wtxmgrNamespaceKey)
+		return w.TxStore.InsertTx(ns, rec, nil)
+	})
+	require.NoError(t, err)
+	unmined := func() []*wire.MsgTx {
+		var txs []*wire.MsgTx
+		err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
+			ns := tx.ReadBucket(wtxmgrNamespaceKey)
+			var err error
+			txs, err = w.TxStore.UnminedTxs(ns)
+			return err
+		})
+		require.NoError(t, err)
+		return txs
+	}
+	require.Len(t, unmined(), 1)
+	client := w.chainClient.(*mockChainClient)
+	client.sendRawTxErr = chain.ErrOutboundDeferred
+	w.resendUnminedTxs()
+	retained := unmined()
+	require.Len(t, retained, 1)
+	require.Equal(t, *TstTxHash, retained[0].TxHash())
+
+	client.sendRawTxErr = errors.New("ordinary backend rejection")
+	w.resendUnminedTxs()
+	require.Empty(t, unmined())
+}
 
 var (
 	TstSerializedTx, _ = hex.DecodeString("010000000114d9ff358894c486b4ae11c2a8cf7851b1df64c53d2e511278eff17c22fb7373000000008c493046022100995447baec31ee9f6d4ec0e05cb2a44f6b817a99d5f6de167d1c75354a946410022100c9ffc23b64d770b0e01e7ff4d25fbc2f1ca8091053078a247905c39fce3760b601410458b8e267add3c1e374cf40f1de02b59213a82e1d84c2b94096e22e2f09387009c96debe1d0bcb2356ffdcf65d2a83d4b34e72c62eccd8490dbf2110167783b2bffffffff0280969800000000001976a914479ed307831d0ac19ebc5f63de7d5f1a430ddb9d88ac38bfaa00000000001976a914dadf9e3484f28b385ddeaa6c575c0c0d18e9788a88ac00000000")

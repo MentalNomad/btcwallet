@@ -16,6 +16,7 @@ type mockChainClient struct {
 	getBestBlockHeight int32
 	getBlockHashFunc   func() (*chainhash.Hash, error)
 	getBlockHeader     *wire.BlockHeader
+	sendRawTxErr       error
 }
 
 var _ chain.Interface = (*mockChainClient)(nil)
@@ -68,7 +69,7 @@ func (m *mockChainClient) BlockStamp() (*waddrmgr.BlockStamp, error) {
 
 func (m *mockChainClient) SendRawTransaction(*wire.MsgTx, bool) (
 	*chainhash.Hash, error) {
-	return nil, nil
+	return nil, m.sendRawTxErr
 }
 
 func (m *mockChainClient) Rescan(*chainhash.Hash, []btcutil.Address,

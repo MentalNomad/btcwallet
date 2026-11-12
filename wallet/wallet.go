@@ -3941,6 +3941,11 @@ func (w *Wallet) publishTransaction(tx *wire.MsgTx) (*chainhash.Hash, error) {
 	}
 
 	switch {
+	case errors.Is(rpcErr, chain.ErrOutboundDeferred):
+		// The local gate did not send the transaction. Keep its unmined
+		// record for canonical-chain and publication reconciliation.
+		return nil, rpcErr
+
 	case errors.Is(rpcErr, chain.ErrTxAlreadyInMempool):
 		log.Infof("%v: tx already in mempool", txid)
 		return &txid, nil

@@ -19,6 +19,11 @@ var (
 	// should gradually increase our error types to avoid returning this
 	// error.
 	ErrUndefined = errors.New("undefined")
+
+	// ErrOutboundDeferred means a local reconciliation gate did not submit
+	// the transaction. The wallet must retain its unmined record so a later
+	// canonical-chain decision can examine it before any retry.
+	ErrOutboundDeferred = errors.New("outbound transaction deferred")
 )
 
 // RPCErr represents an error returned by bitcoind's RPC server.
