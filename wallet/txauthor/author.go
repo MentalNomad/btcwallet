@@ -213,11 +213,19 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		return err
 	}
 
-	inputs := tx.TxIn
-	hashCache := txscript.NewTxSigHashes(tx, inputFetcher)
 	chainParams := secrets.ChainParams()
 	btgSigning := chainParams != nil &&
 		chainParams.BTGActivationHeight != nil
+
+	// BTG signing can fail while resolving a later input's key or redeem
+	// script. Stage those signatures so an error never leaves a partially
+	// signed transaction visible to the caller.
+	signingTx := tx
+	if btgSigning {
+		signingTx = tx.Copy()
+	}
+	inputs := signingTx.TxIn
+	hashCache := txscript.NewTxSigHashes(signingTx, inputFetcher)
 
 	if len(inputs) != len(prevPkScripts) {
 		return errors.New("tx.TxIn and prevPkScripts slices must " +
@@ -235,7 +243,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 			case txscript.IsPayToWitnessPubKeyHash(pkScript):
 				if err := spendWitnessKeyHash(
 					inputs[i], pkScript, int64(inputValues[i]),
-					chainParams, secrets, tx, hashCache, i, true,
+					chainParams, secrets, signingTx, hashCache, i, true,
 				); err != nil {
 					return err
 				}
@@ -243,7 +251,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 			case txscript.IsPayToScriptHash(pkScript):
 				if err := spendNestedWitnessPubKeyHash(
 					inputs[i], pkScript, int64(inputValues[i]),
-					chainParams, secrets, tx, hashCache, i, true,
+					chainParams, secrets, signingTx, hashCache, i, true,
 				); err != nil {
 					return err
 				}
@@ -264,7 +272,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		case txscript.IsPayToScriptHash(pkScript):
 			err := spendNestedWitnessPubKeyHash(
 				inputs[i], pkScript, int64(inputValues[i]),
-				chainParams, secrets, tx, hashCache, i, false,
+				chainParams, secrets, signingTx, hashCache, i, false,
 			)
 			if err != nil {
 				return err
@@ -273,7 +281,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		case txscript.IsPayToWitnessPubKeyHash(pkScript):
 			err := spendWitnessKeyHash(
 				inputs[i], pkScript, int64(inputValues[i]),
-				chainParams, secrets, tx, hashCache, i, false,
+				chainParams, secrets, signingTx, hashCache, i, false,
 			)
 			if err != nil {
 				return err
@@ -282,7 +290,7 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		case txscript.IsPayToTaproot(pkScript):
 			err := spendTaprootKey(
 				inputs[i], pkScript, int64(inputValues[i]),
-				chainParams, secrets, tx, hashCache, i,
+				chainParams, secrets, signingTx, hashCache, i,
 			)
 			if err != nil {
 				return err
@@ -290,13 +298,20 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 
 		default:
 			sigScript := inputs[i].SignatureScript
-			script, err := txscript.SignTxOutput(chainParams, tx, i,
+			script, err := txscript.SignTxOutput(chainParams, signingTx, i,
 				pkScript, txscript.SigHashAll, secrets, secrets,
 				sigScript)
 			if err != nil {
 				return err
 			}
 			inputs[i].SignatureScript = script
+		}
+	}
+
+	if btgSigning {
+		for i := range tx.TxIn {
+			tx.TxIn[i].SignatureScript = signingTx.TxIn[i].SignatureScript
+			tx.TxIn[i].Witness = signingTx.TxIn[i].Witness
 		}
 	}
 

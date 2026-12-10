@@ -485,7 +485,9 @@ func (c *BitcoindClient) Notifications() <-chan interface{} {
 func (c *BitcoindClient) NotifyReceived(addrs []btcutil.Address) error {
 	c.updateWatchedFilters(addrs)
 
-	_ = c.NotifyBlocks()
+	if err := c.NotifyBlocks(); err != nil {
+		return fmt.Errorf("unable to start block notifications: %w", err)
+	}
 
 	return nil
 }
@@ -496,7 +498,9 @@ func (c *BitcoindClient) NotifySpent(outPoints []*wire.OutPoint) error {
 	// Send the outpoints so the client will cache them.
 	c.updateWatchedFilters(outPoints)
 
-	_ = c.NotifyBlocks()
+	if err := c.NotifyBlocks(); err != nil {
+		return fmt.Errorf("unable to start block notifications: %w", err)
+	}
 
 	// Now we do a quick check in current mempool to see if we already have
 	// txes that spends the given outpoints.
@@ -539,7 +543,9 @@ func (c *BitcoindClient) NotifySpent(outPoints []*wire.OutPoint) error {
 func (c *BitcoindClient) NotifyTx(txids []chainhash.Hash) error {
 	c.updateWatchedFilters(txids)
 
-	_ = c.NotifyBlocks()
+	if err := c.NotifyBlocks(); err != nil {
+		return fmt.Errorf("unable to start block notifications: %w", err)
+	}
 
 	return nil
 }

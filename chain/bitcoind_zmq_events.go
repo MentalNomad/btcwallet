@@ -2,6 +2,7 @@ package chain
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -198,6 +199,9 @@ func (b *bitcoindZMQEvents) Start() error {
 
 // Stop cleans up any of the resources and goroutines held by bitcoindZMQEvents.
 func (b *bitcoindZMQEvents) Stop() error {
+	// Signal shutdown before closing the ZMQ sockets so the receive loops
+	// exit instead of retrying errors caused by their sockets being closed.
+	close(b.quit)
 	b.mempool.Shutdown()
 
 	var returnErr error
@@ -209,9 +213,36 @@ func (b *bitcoindZMQEvents) Stop() error {
 		returnErr = err
 	}
 
-	close(b.quit)
 	b.wg.Wait()
 	return returnErr
+}
+
+// handleZMQReceiveError reports whether a receive loop should exit. Shutdown,
+// EOF, and closed sockets are terminal; other errors retain the existing retry
+// behavior.
+func handleZMQReceiveError(quit <-chan struct{}, topic string,
+	err error) bool {
+
+	select {
+	case <-quit:
+		return true
+	default:
+	}
+
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		log.Tracef("Re-establishing timed out ZMQ %v connection", topic)
+
+		return false
+	}
+
+	log.Errorf("Unable to receive ZMQ %v message: %v", topic, err)
+
+	return false
 }
 
 // TxNotifications returns a channel which will deliver new transactions.
@@ -282,24 +313,12 @@ func (b *bitcoindZMQEvents) blockEventHandler() {
 		)
 		bufs, err = b.blockConn.Receive(bufs)
 		if err != nil {
-			// EOF should only be returned if the connection was
-			// explicitly closed, so we can exit at this point.
-			if err == io.EOF {
+			if handleZMQReceiveError(
+				b.quit, rawBlockZMQCommand, err,
+			) {
+
 				return
 			}
-
-			// It's possible that the connection to the socket
-			// continuously times out, so we'll prevent logging this
-			// error to prevent spamming the logs.
-			netErr, ok := err.(net.Error)
-			if ok && netErr.Timeout() {
-				log.Trace("Re-establishing timed out ZMQ " +
-					"block connection")
-				continue
-			}
-
-			log.Errorf("Unable to receive ZMQ %v message: %v",
-				rawBlockZMQCommand, err)
 			continue
 		}
 
@@ -378,24 +397,12 @@ func (b *bitcoindZMQEvents) txEventHandler() {
 		)
 		bufs, err = b.txConn.Receive(bufs)
 		if err != nil {
-			// EOF should only be returned if the connection was
-			// explicitly closed, so we can exit at this point.
-			if err == io.EOF {
+			if handleZMQReceiveError(
+				b.quit, rawTxZMQCommand, err,
+			) {
+
 				return
 			}
-
-			// It's possible that the connection to the socket
-			// continuously times out, so we'll prevent logging this
-			// error to prevent spamming the logs.
-			netErr, ok := err.(net.Error)
-			if ok && netErr.Timeout() {
-				log.Trace("Re-establishing timed out ZMQ " +
-					"transaction connection")
-				continue
-			}
-
-			log.Errorf("Unable to receive ZMQ %v message: %v",
-				rawTxZMQCommand, err)
 			continue
 		}
 

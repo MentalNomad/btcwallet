@@ -141,7 +141,7 @@ type Dialer = func(string) (net.Conn, error)
 // If the remote node does not operate on the same bitcoin network as described
 // by the passed chain parameters, the connection will be disconnected.
 func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
-	if cfg == nil || cfg.ChainParams == nil {
+	if cfg == nil || cfg.ChainParams == nil || cfg.ChainParams.GenesisHash == nil {
 		return nil, errors.New("chain parameters required")
 	}
 	clientCfg := &rpcclient.ConnConfig{
@@ -178,7 +178,7 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 	}()
 
 	// Verify that the node is running on the expected network.
-	net, err := getCurrentNet(client)
+	net, err := getCurrentNet(client, cfg.ChainParams)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +194,7 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 		return nil, fmt.Errorf("unable to determine if bitcoind is "+
 			"pruned: %w", err)
 	}
-	if err := validateBTGBackend(client, cfg.ChainParams, chainInfo.Pruned); err != nil {
+	if err := validateCoreBackend(client, cfg.ChainParams, chainInfo.Pruned); err != nil {
 		return nil, err
 	}
 
@@ -408,10 +408,31 @@ func getBlockHashDuringStartup(
 }
 
 // getCurrentNet returns the network on which the bitcoind node is running.
-func getCurrentNet(client *rpcclient.Client) (wire.BitcoinNet, error) {
+func getCurrentNet(client *rpcclient.Client,
+	params *chaincfg.Params) (wire.BitcoinNet, error) {
+
 	hash, err := getBlockHashDuringStartup(client)
 	if err != nil {
 		return 0, err
+	}
+	return networkForGenesis(hash, params)
+}
+
+// networkForGenesis identifies a Core network from its genesis hash. BTG
+// mainnet shares Bitcoin's genesis block, so its configured chain context is
+// required to disambiguate the wire magic. The caller subsequently validates
+// the raw BTG genesis header, which rejects a Bitcoin backend configured as
+// BTG despite the shared hash.
+func networkForGenesis(hash *chainhash.Hash,
+	params *chaincfg.Params) (wire.BitcoinNet, error) {
+
+	if hash == nil {
+		return 0, errors.New("missing genesis hash")
+	}
+	if params != nil && params.BTGActivationHeight != nil &&
+		params.GenesisHash != nil && hash.IsEqual(params.GenesisHash) {
+
+		return params.Net, nil
 	}
 
 	switch *hash {

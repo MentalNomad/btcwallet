@@ -330,6 +330,29 @@ func TestBTGWalletTxAuthorRejectsUnsupportedInputs(t *testing.T) {
 	); err == nil {
 		t.Fatal("BTG txauthor accepted a key that does not match the witness program")
 	}
+
+	// If a later input fails validation, an earlier valid input must not leave
+	// a signature attached to the caller's transaction.
+	partialTx := &wire.MsgTx{
+		Version: 2,
+		TxIn: []*wire.TxIn{
+			{PreviousOutPoint: wire.OutPoint{Hash: [32]byte{1}}},
+			{PreviousOutPoint: wire.OutPoint{Hash: [32]byte{2}}},
+		},
+		TxOut: []*wire.TxOut{{Value: 1, PkScript: []byte{txscript.OP_TRUE}}},
+	}
+	if err := AddAllInputScripts(
+		partialTx, [][]byte{nativeScript, p2pkhScript},
+		[]btcutil.Amount{10_000, 10_000},
+		btgTestSecrets{params: params, key: key},
+	); err == nil {
+		t.Fatal("BTG txauthor accepted a transaction with an unsupported later input")
+	}
+	for i, input := range partialTx.TxIn {
+		if len(input.SignatureScript) != 0 || len(input.Witness) != 0 {
+			t.Fatalf("BTG txauthor left input %d partially signed after failure", i)
+		}
+	}
 }
 
 func TestBitcoinTxAuthorPreservesLegacyAndWitnessDigests(t *testing.T) {

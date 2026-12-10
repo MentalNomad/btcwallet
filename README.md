@@ -1,5 +1,25 @@
-btcwallet
-=========
+# Bitcoin Gold wallet libraries for Go
+
+The `btg-service` branch packages the Core backend, transaction store and
+withdrawal signer used by BTG Lightning. A Go service can watch addresses with
+`chain.BitcoindClient`, consume confirmed outputs and disconnect notifications,
+and sign native or nested P2WPKH withdrawals with `txauthor.AddAllInputScripts`.
+The service supplies each input's previous script and integer satoshi amount.
+
+The external example includes a complete Go module and an end-to-end test on
+a fresh Bitcoin Gold Core 0.21.3 regtest chain. It uses the same canonical Go
+imports as upstream. Copy its versioned replacements into your application's
+main module so every dependency uses the same transaction and address types.
+[Service example and setup](examples/btgservice/)
+
+The Lightning adapter at `77bdddda` descends from the upstream v0.16.19
+maintenance line at `f2c79d77`. Upstream v0.18.1 uses btcd's v2 type graph.
+This fork keeps the wallet's existing database and Go APIs and backports the
+upstream change that cleanly stops Core ZMQ receive loops. It also propagates
+failed watch registrations and commits BTG input signatures only after all
+inputs sign successfully. [Upstream wallet tag](https://github.com/btcsuite/btcwallet/tree/v0.18.1) · [ZMQ change](https://github.com/btcsuite/btcwallet/commit/c7fd8463)
+
+## Upstream btcwallet
 
 [![Build Status](https://travis-ci.org/btcsuite/btcwallet.png?branch=master)](https://travis-ci.org/btcsuite/btcwallet)
 [![Build status](https://ci.appveyor.com/api/projects/status/88nxvckdj8upqr36/branch/master?svg=true)](https://ci.appveyor.com/project/jrick/btcwallet/branch/master)
