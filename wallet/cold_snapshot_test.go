@@ -57,14 +57,15 @@ func TestSnapshotUnminedTxsFromReadOnlyDB(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	require.Equal(t, rec.Hash, items[0].TxID)
+
+	items, err = SnapshotUnminedTxsFromDB(ro, nil)
+	require.Nil(t, items)
+	require.ErrorIs(t, err, errSnapshotDatabaseParamsRequired)
 	require.NoError(t, ro.Close())
 	require.Equal(t, sha256.Sum256(before),
 		sha256.Sum256(readSnapshotDBFile(t, path)))
 
 	items, err = SnapshotUnminedTxsFromDB(nil, &chaincfg.TestNet3Params)
-	require.Nil(t, items)
-	require.ErrorIs(t, err, errSnapshotDatabaseParamsRequired)
-	items, err = SnapshotUnminedTxsFromDB(nil, nil)
 	require.Nil(t, items)
 	require.ErrorIs(t, err, errSnapshotDatabaseParamsRequired)
 }
