@@ -27,12 +27,14 @@ source. It returns a signed transaction for the caller to inspect or submit.
    `SIGHASH_ALL | SIGHASH_FORKID`. The example accepts legacy and witness-v0
    withdrawal destinations.
 
-## Run the Core regtest
+## Run the Core integration tests
 
 Set `BTG_TEST_BGOLDD` to the Bitcoin Gold Core 0.21.3 executable. The
 reference build used commit `4ca55feaad7958d24593f0980aca20784eb54ebc`.
-The test starts its own loopback-only daemon with a temporary datadir and
-fresh keys. It mines through BTG activation, watches a deposit leave and
+Both tests start a loopback-only daemon with a temporary datadir and P2P
+disabled. One checks BTG and Bitcoin wallet selection against an isolated
+BTG mainnet genesis. The regtest mines through BTG activation with fresh
+keys, watches a deposit leave and
 rejoin the chain, and asks Core to validate and mine two withdrawals. The
 first spends a native witness output and the second spends a wrapped
 witness output. The test checks both mined witnesses.

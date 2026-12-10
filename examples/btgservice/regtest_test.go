@@ -69,13 +69,12 @@ func newNestedKey(t *testing.T) testKey {
 	return key
 }
 
-// startCore creates a fresh loopback-only chain. Possession of its newly
-// created cookie binds the clients to this test's datadir.
-func startCore(t *testing.T) (*rpcclient.Client, *chain.BitcoindConfig) {
+// startCore creates a fresh chain with P2P disabled and loopback-only RPC.
+func startCore(t *testing.T, params *chaincfg.Params) (*rpcclient.Client, *chain.BitcoindConfig) {
 	t.Helper()
 	binary := os.Getenv("BTG_TEST_BGOLDD")
 	if binary == "" {
-		t.Skip("set BTG_TEST_BGOLDD to run the Core 0.21.3 regtest")
+		t.Skip("set BTG_TEST_BGOLDD to run the Core 0.21.3 tests")
 	}
 	dir := t.TempDir()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -90,9 +89,15 @@ func startCore(t *testing.T) (*rpcclient.Client, *chain.BitcoindConfig) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "-regtest", "-datadir="+dir, "-server=1",
+	args := []string{"-datadir=" + dir, "-server=1", "-networkactive=0",
 		"-listen=0", "-connect=0", "-discover=0", "-dnsseed=0",
-		"-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1", "-rpcport="+port)
+		"-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1", "-rpcport=" + port}
+	cookie := filepath.Join(dir, ".cookie")
+	if params == &chaincfg.BTGRegressionNetParams {
+		args = append(args, "-regtest")
+		cookie = filepath.Join(dir, "regtest", ".cookie")
+	}
+	cmd := exec.Command(binary, args...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +122,6 @@ func startCore(t *testing.T) (*rpcclient.Client, *chain.BitcoindConfig) {
 		}
 	})
 
-	params := &chaincfg.BTGRegressionNetParams
-	cookie := filepath.Join(dir, "regtest", ".cookie")
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(cookie)
@@ -145,7 +148,7 @@ func startCore(t *testing.T) (*rpcclient.Client, *chain.BitcoindConfig) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("fresh BTG Core regtest did not become ready")
+	t.Fatalf("fresh Core instance for %s did not become ready", params.Name)
 	return nil, nil
 }
 
@@ -158,8 +161,33 @@ func mine(t *testing.T, rpc *rpcclient.Client, n int64, address btcutil.Address)
 	return hashes[len(hashes)-1]
 }
 
+func TestCoreMainnetIdentity(t *testing.T) {
+	rpc, config := startCore(t, &chaincfg.BTGMainNetParams)
+	info, err := rpc.GetBlockChainInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Chain != "main" || info.Blocks != 0 {
+		t.Fatalf("unexpected chain %s at height %d", info.Chain, info.Blocks)
+	}
+	conn, err := chain.NewBitcoindConn(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Stop)
+	if err := conn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	bitcoin := *config
+	bitcoin.ChainParams = &chaincfg.MainNetParams
+	if wrong, err := chain.NewBitcoindConn(&bitcoin); err == nil {
+		wrong.Stop()
+		t.Fatal("Bitcoin wallet accepted the BTG mainnet backend")
+	}
+}
+
 func TestCoreDepositsAndWithdrawal(t *testing.T) {
-	rpc, config := startCore(t)
+	rpc, config := startCore(t, &chaincfg.BTGRegressionNetParams)
 	miner, service, recipient := newKey(t), newKey(t), newNestedKey(t)
 	first := mine(t, rpc, 1, miner.address)
 	// Pass the fork at height 2000 and mature the miner's first output.
