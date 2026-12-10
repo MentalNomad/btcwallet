@@ -61,8 +61,8 @@ go 1.26.0
 // These modules carry the BTG wire, key, signing and transaction-store changes.
 // Consumer main modules pin the matching fork versions in examples/btgservice.
 replace (
-	github.com/btcsuite/btcd => github.com/MentalNomad/btcd v0.0.0-20261210062047-097117a10daf
-	github.com/btcsuite/btcd/btcutil => github.com/MentalNomad/btcd/btcutil v0.0.0-20261210062047-097117a10daf
+	github.com/btcsuite/btcd => github.com/MentalNomad/btcd v0.0.0-20261210063633-0c1e0b105b80
+	github.com/btcsuite/btcd/btcutil => github.com/MentalNomad/btcd/btcutil v0.0.0-20261210063633-0c1e0b105b80
 	github.com/btcsuite/btcwallet/wallet/txauthor => ./wallet/txauthor
 	github.com/btcsuite/btcwallet/wtxmgr => ./wtxmgr
 )
