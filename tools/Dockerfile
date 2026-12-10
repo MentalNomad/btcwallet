@@ -1,4 +1,4 @@
-FROM golang:1.24.6-alpine
+FROM golang:1.27.5-alpine
 
 ENV GOFLAGS="-buildvcs=false"
 

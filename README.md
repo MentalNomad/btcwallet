@@ -19,6 +19,8 @@ upstream change that cleanly stops Core ZMQ receive loops. It also propagates
 failed watch registrations and commits BTG input signatures only after all
 inputs sign successfully. [Upstream wallet tag](https://github.com/btcsuite/btcwallet/tree/v0.18.1) · [ZMQ change](https://github.com/btcsuite/btcwallet/commit/c7fd8463)
 
+The service libraries require Go 1.26 or newer. CI uses Go 1.27.5.
+
 ## Upstream btcwallet
 
 [![Build Status](https://travis-ci.org/btcsuite/btcwallet.png?branch=master)](https://travis-ci.org/btcsuite/btcwallet)
