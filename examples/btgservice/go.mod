@@ -49,7 +49,7 @@ require (
 replace (
 	github.com/btcsuite/btcd => github.com/MentalNomad/btcd v0.0.0-20261210063633-0c1e0b105b80
 	github.com/btcsuite/btcd/btcutil => github.com/MentalNomad/btcd/btcutil v0.0.0-20261210063633-0c1e0b105b80
-	github.com/btcsuite/btcwallet => github.com/MentalNomad/btcwallet v0.0.0-20261210062323-95df8a96aca7
-	github.com/btcsuite/btcwallet/wallet/txauthor => github.com/MentalNomad/btcwallet/wallet/txauthor v0.0.0-20261210062323-95df8a96aca7
-	github.com/btcsuite/btcwallet/wtxmgr => github.com/MentalNomad/btcwallet/wtxmgr v0.0.0-20261210062323-95df8a96aca7
+	github.com/btcsuite/btcwallet => github.com/MentalNomad/btcwallet v0.0.0-20261210064702-90fad17e6b25
+	github.com/btcsuite/btcwallet/wallet/txauthor => github.com/MentalNomad/btcwallet/wallet/txauthor v0.0.0-20261210064702-90fad17e6b25
+	github.com/btcsuite/btcwallet/wtxmgr => github.com/MentalNomad/btcwallet/wtxmgr v0.0.0-20261210064702-90fad17e6b25
 )
