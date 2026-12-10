@@ -302,6 +302,7 @@ func (w *Wallet) disconnectBlock(dbtx walletdb.ReadWriteTx, b wtxmgr.BlockMeta) 
 			if err != nil {
 				return err
 			}
+
 			bs.Hash = *hash
 
 			client := w.ChainClient()

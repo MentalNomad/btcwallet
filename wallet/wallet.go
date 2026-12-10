@@ -3635,8 +3635,7 @@ func (w *Wallet) SignTransaction(tx *wire.MsgTx, hashType txscript.SigHashType,
 	// safely construct the BTG ForkID BIP143 digest. Refuse BTG outright rather
 	// than falling through to generic Bitcoin SignTxOutput behavior.
 	if w.chainParams != nil && w.chainParams.BTGActivationHeight != nil {
-		return nil, errors.New("legacy SignTransaction does not support " +
-			"BTG ForkID signing")
+		return nil, errLegacyBTGSigningUnsupported
 	}
 
 	var signErrors []SignatureError

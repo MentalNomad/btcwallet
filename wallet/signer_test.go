@@ -13,6 +13,7 @@ import (
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/stretchr/testify/require"
 )
 
 // TestComputeInputScript checks that the wallet can create the full
@@ -48,11 +49,6 @@ func TestComputeInputScript(t *testing.T) {
 func TestComputeInputScriptBTGForkID(t *testing.T) {
 	t.Parallel()
 
-	w, cleanup := testWalletWithParams(
-		t, &chaincfg.BTGRegressionNetParams,
-	)
-	defer cleanup()
-
 	for _, testCase := range []struct {
 		name  string
 		scope waddrmgr.KeyScope
@@ -61,84 +57,81 @@ func TestComputeInputScriptBTGForkID(t *testing.T) {
 		{name: "nested P2WPKH", scope: waddrmgr.KeyScopeBIP0049Plus},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			address, err := w.CurrentAddress(0, testCase.scope)
-			if err != nil {
-				t.Fatalf("get wallet address: %v", err)
-			}
-			prevScript, err := txscript.PayToAddrScript(address)
-			if err != nil {
-				t.Fatalf("create previous output script: %v", err)
-			}
-			const inputValue = int64(100_000)
-			prevTx := &wire.MsgTx{
-				TxIn:  []*wire.TxIn{{}},
-				TxOut: []*wire.TxOut{wire.NewTxOut(inputValue, prevScript)},
-			}
-			addUtxo(t, w, prevTx)
-
-			spendTx := &wire.MsgTx{
-				TxIn: []*wire.TxIn{{
-					PreviousOutPoint: wire.OutPoint{
-						Hash:  prevTx.TxHash(),
-						Index: 0,
-					},
-				}},
-				TxOut: []*wire.TxOut{wire.NewTxOut(
-					inputValue-1_000, []byte{txscript.OP_TRUE},
-				)},
-			}
-			prevFetcher := txscript.NewCannedPrevOutputFetcher(
-				prevScript, inputValue,
-			)
-			sigHashes := txscript.NewTxSigHashes(spendTx, prevFetcher)
-			for _, hashType := range []txscript.SigHashType{
-				txscript.SigHashAll,
-				txscript.SigHashAll | txscript.SigHashForkID,
-			} {
-				t.Run(fmt.Sprintf("hash type 0x%x", uint32(hashType)),
-					func(t *testing.T) {
-						witness, sigScript, err := w.ComputeInputScript(
-							spendTx, prevTx.TxOut[0], 0, sigHashes,
-							hashType, nil,
-						)
-						if err != nil {
-							t.Fatalf("compute BTG input script: %v", err)
-						}
-						if len(witness) != 2 ||
-							witness[0][len(witness[0])-1] != byte(
-								txscript.SigHashAll|txscript.SigHashForkID,
-							) {
-
-							t.Fatalf("BTG signature does not use suffix 0x41: %x", witness)
-						}
-						spendTx.TxIn[0].Witness = witness
-						spendTx.TxIn[0].SignatureScript = sigScript
-						if err := validateMsgTx(
-							spendTx, [][]byte{prevScript},
-							[]btcutil.Amount{btcutil.Amount(inputValue)},
-							w.chainParams,
-						); err != nil {
-
-							t.Fatalf("BTG ForkID script validation failed: %v", err)
-						}
-					},
-				)
-			}
+			t.Parallel()
+			testBTGSigningForScope(t, testCase.scope)
 		})
 	}
+}
+
+func testBTGSigningForScope(t *testing.T, scope waddrmgr.KeyScope) {
+	t.Helper()
+
+	w, cleanup := testWalletWithParams(t, &chaincfg.BTGRegressionNetParams)
+	defer cleanup()
+
+	address, err := w.CurrentAddress(0, scope)
+	require.NoError(t, err)
+	prevScript, err := txscript.PayToAddrScript(address)
+	require.NoError(t, err)
+
+	const inputValue = int64(100_000)
+
+	prevTx := &wire.MsgTx{
+		TxIn:  []*wire.TxIn{{}},
+		TxOut: []*wire.TxOut{wire.NewTxOut(inputValue, prevScript)},
+	}
+	addUtxo(t, w, prevTx)
+	spendTx := &wire.MsgTx{
+		TxIn: []*wire.TxIn{{
+			PreviousOutPoint: wire.OutPoint{
+				Hash:  prevTx.TxHash(),
+				Index: 0,
+			},
+		}},
+		TxOut: []*wire.TxOut{wire.NewTxOut(
+			inputValue-1_000, []byte{txscript.OP_TRUE},
+		)},
+	}
+	prevFetcher := txscript.NewCannedPrevOutputFetcher(prevScript, inputValue)
+	sigHashes := txscript.NewTxSigHashes(spendTx, prevFetcher)
+
+	for _, hashType := range []txscript.SigHashType{
+		txscript.SigHashAll,
+		txscript.SigHashAll | txscript.SigHashForkID,
+	} {
+		witness, sigScript, err := w.ComputeInputScript(
+			spendTx, prevTx.TxOut[0], 0, sigHashes, hashType, nil,
+		)
+		require.NoError(t, err)
+		require.Len(t, witness, 2)
+		require.Equal(t, byte(txscript.SigHashAll|txscript.SigHashForkID),
+			witness[0][len(witness[0])-1])
+		spendTx.TxIn[0].Witness = witness
+		spendTx.TxIn[0].SignatureScript = sigScript
+
+		require.NoError(t, validateMsgTx(
+			spendTx, [][]byte{prevScript},
+			[]btcutil.Amount{btcutil.Amount(inputValue)}, w.chainParams,
+		))
+	}
+}
+
+func TestComputeInputScriptBTGRejectsUnsupportedSighashes(t *testing.T) {
+	t.Parallel()
+
+	w, cleanup := testWalletWithParams(t, &chaincfg.BTGRegressionNetParams)
+	defer cleanup()
 
 	nativeAddress, err := w.CurrentAddress(0, waddrmgr.KeyScopeBIP0084)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	nativeScript, err := txscript.PayToAddrScript(nativeAddress)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+
 	unsupportedSighashTx := &wire.MsgTx{
 		TxIn:  []*wire.TxIn{{}},
 		TxOut: []*wire.TxOut{wire.NewTxOut(1, []byte{txscript.OP_TRUE})},
 	}
+
 	for _, hashType := range []txscript.SigHashType{
 		txscript.SigHashDefault,
 		txscript.SigHashNone,
@@ -149,54 +142,68 @@ func TestComputeInputScriptBTGForkID(t *testing.T) {
 		txscript.SigHashNone | txscript.SigHashForkID,
 		txscript.SigHashType(0x10041),
 	} {
-		t.Run(fmt.Sprintf("reject hash type 0x%x", uint32(hashType)),
-			func(t *testing.T) {
-				_, _, err := w.ComputeInputScript(
-					unsupportedSighashTx,
-					wire.NewTxOut(1, nativeScript), 0,
-					txscript.NewTxSigHashes(unsupportedSighashTx,
-						txscript.NewCannedPrevOutputFetcher(nativeScript, 1)),
-					hashType, nil,
-				)
-				if err == nil {
-					t.Fatalf("BTG wallet signer accepted unsupported sighash 0x%x", uint32(hashType))
-				}
-			},
+		_, _, err = w.ComputeInputScript(
+			unsupportedSighashTx, wire.NewTxOut(1, nativeScript), 0,
+			txscript.NewTxSigHashes(unsupportedSighashTx,
+				txscript.NewCannedPrevOutputFetcher(nativeScript, 1)),
+			hashType, nil,
 		)
+		require.Error(t, err)
 	}
+}
+
+func TestComputeInputScriptBTGRejectsUnsupportedScopes(t *testing.T) {
+	t.Parallel()
 
 	for _, scope := range []waddrmgr.KeyScope{
 		waddrmgr.KeyScopeBIP0044, waddrmgr.KeyScopeBIP0086,
 	} {
-		address, err := w.CurrentAddress(0, scope)
-		if err != nil {
-			t.Fatalf("get unsupported wallet address for scope %v: %v", scope, err)
-		}
-		pkScript, err := txscript.PayToAddrScript(address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		unsupportedTx := &wire.MsgTx{
-			TxIn:  []*wire.TxIn{{}},
-			TxOut: []*wire.TxOut{wire.NewTxOut(1, []byte{txscript.OP_TRUE})},
-		}
-		_, _, err = w.ComputeInputScript(
-			unsupportedTx, wire.NewTxOut(1, pkScript), 0,
-			txscript.NewTxSigHashes(unsupportedTx,
-				txscript.NewCannedPrevOutputFetcher(pkScript, 1)),
-			txscript.SigHashAll, nil,
-		)
-		if err == nil {
-			t.Fatalf("BTG wallet signer accepted unsupported scope %v", scope)
-		}
-	}
+		t.Run(fmt.Sprintf("scope %v", scope), func(t *testing.T) {
+			t.Parallel()
 
-	_, err = w.SignTransaction(
+			w, cleanup := testWalletWithParams(
+				t, &chaincfg.BTGRegressionNetParams,
+			)
+			defer cleanup()
+
+			testBTGUnsupportedScope(t, w, scope)
+		})
+	}
+}
+
+func testBTGUnsupportedScope(t *testing.T, w *Wallet,
+	scope waddrmgr.KeyScope) {
+
+	t.Helper()
+
+	address, err := w.CurrentAddress(0, scope)
+	require.NoError(t, err)
+	pkScript, err := txscript.PayToAddrScript(address)
+	require.NoError(t, err)
+
+	unsupportedTx := &wire.MsgTx{
+		TxIn:  []*wire.TxIn{{}},
+		TxOut: []*wire.TxOut{wire.NewTxOut(1, []byte{txscript.OP_TRUE})},
+	}
+	_, _, err = w.ComputeInputScript(
+		unsupportedTx, wire.NewTxOut(1, pkScript), 0,
+		txscript.NewTxSigHashes(unsupportedTx,
+			txscript.NewCannedPrevOutputFetcher(pkScript, 1)),
+		txscript.SigHashAll, nil,
+	)
+	require.Error(t, err)
+}
+
+func TestBTGLegacySignTransactionUnsupported(t *testing.T) {
+	t.Parallel()
+
+	w, cleanup := testWalletWithParams(t, &chaincfg.BTGRegressionNetParams)
+	defer cleanup()
+
+	_, err := w.SignTransaction(
 		&wire.MsgTx{}, txscript.SigHashAll, nil, nil, nil,
 	)
-	if err == nil {
-		t.Fatal("legacy SignTransaction fallback accepted BTG context")
-	}
+	require.Error(t, err)
 }
 
 func runTestCase(t *testing.T, w *Wallet, scope waddrmgr.KeyScope,

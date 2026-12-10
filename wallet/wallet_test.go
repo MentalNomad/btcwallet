@@ -22,12 +22,17 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+var errOrdinaryBackendRejection = errors.New("ordinary backend rejection")
+
 // TestResendUnminedDeferredRetainsRecord checks that a local outbound fence
 // can defer a cold resend without removing the transaction from wallet state.
 // An ordinary backend rejection keeps the existing removal behavior.
 func TestResendUnminedDeferredRetainsRecord(t *testing.T) {
+	t.Parallel()
+
 	w, cleanup := testWallet(t)
 	defer cleanup()
+
 	rec, err := wtxmgr.NewTxRecord(TstSerializedTx, time.Now())
 	require.NoError(t, err)
 	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
@@ -35,26 +40,38 @@ func TestResendUnminedDeferredRetainsRecord(t *testing.T) {
 		return w.TxStore.InsertTx(ns, rec, nil)
 	})
 	require.NoError(t, err)
+
 	unmined := func() []*wire.MsgTx {
 		var txs []*wire.MsgTx
+
 		err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
 			ns := tx.ReadBucket(wtxmgrNamespaceKey)
+
 			var err error
+
 			txs, err = w.TxStore.UnminedTxs(ns)
+
 			return err
 		})
 		require.NoError(t, err)
+
 		return txs
 	}
 	require.Len(t, unmined(), 1)
-	client := w.chainClient.(*mockChainClient)
+
+	client, ok := w.chainClient.(*mockChainClient)
+	require.True(t, ok)
+
 	client.sendRawTxErr = chain.ErrOutboundDeferred
+
 	w.resendUnminedTxs()
+
 	retained := unmined()
 	require.Len(t, retained, 1)
 	require.Equal(t, *TstTxHash, retained[0].TxHash())
 
-	client.sendRawTxErr = errors.New("ordinary backend rejection")
+	client.sendRawTxErr = errOrdinaryBackendRejection
+
 	w.resendUnminedTxs()
 	require.Empty(t, unmined())
 }

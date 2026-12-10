@@ -217,10 +217,14 @@ func TestDisconnectBlockKeepsPredecessorHash(t *testing.T) {
 
 	w, cleanup := testWallet(t)
 	defer cleanup()
+
 	w.SetChainSynced(true)
 
 	stamp := time.Unix(1234, 0)
-	w.chainClient.(*mockChainClient).getBlockHeader = &wire.BlockHeader{
+	mockClient, ok := w.chainClient.(*mockChainClient)
+	require.True(t, ok)
+
+	mockClient.getBlockHeader = &wire.BlockHeader{
 		Timestamp: stamp,
 	}
 	genesis := w.Manager.SyncedTo()
@@ -241,14 +245,18 @@ func TestDisconnectBlockKeepsPredecessorHash(t *testing.T) {
 	require.NoError(t, err)
 
 	err = walletdb.Update(w.db, func(dbtx walletdb.ReadWriteTx) error {
-		if err := w.connectBlock(dbtx, first); err != nil {
+		err := w.connectBlock(dbtx, first)
+		if err != nil {
 			return err
 		}
-		if err := w.TxStore.InsertTx(
+
+		err = w.TxStore.InsertTx(
 			dbtx.ReadWriteBucket(wtxmgrNamespaceKey), record, &first,
-		); err != nil {
+		)
+		if err != nil {
 			return err
 		}
+
 		return w.connectBlock(dbtx, second)
 	})
 	require.NoError(t, err)
@@ -269,16 +277,21 @@ func TestDisconnectBlockKeepsPredecessorHash(t *testing.T) {
 
 	err = walletdb.View(w.db, func(dbtx walletdb.ReadTx) error {
 		ns := dbtx.ReadBucket(wtxmgrNamespaceKey)
+
 		unmined, err := w.TxStore.UniqueTxDetails(ns, &record.Hash, nil)
 		if err != nil {
 			return err
 		}
+
 		require.NotNil(t, unmined)
+
 		mined, err := w.TxStore.UniqueTxDetails(ns, &record.Hash, &first.Block)
 		if err != nil {
 			return err
 		}
+
 		require.Nil(t, mined)
+
 		return nil
 	})
 	require.NoError(t, err)

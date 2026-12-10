@@ -22,6 +22,8 @@ func testWallet(t *testing.T) (*Wallet, func()) {
 func testWalletWithParams(t *testing.T,
 	params *chaincfg.Params) (*Wallet, func()) {
 
+	t.Helper()
+
 	// Set up a wallet.
 	dir := t.TempDir()
 

@@ -520,6 +520,7 @@ func validateMsgTx(tx *wire.MsgTx, prevScripts [][]byte,
 	}
 
 	hashCache := txscript.NewTxSigHashes(tx, inputFetcher)
+
 	verifyFlags := txscript.StandardVerifyFlags
 	if len(chainParams) > 0 && chainParams[0] != nil &&
 		chainParams[0].BTGActivationHeight != nil {

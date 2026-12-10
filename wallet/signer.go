@@ -5,6 +5,7 @@
 package wallet
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -12,6 +13,22 @@ import (
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+)
+
+var (
+	errBTGUnsupportedSigHash = errors.New(
+		"BTG wallet signing only supports SIGHASH_ALL with " +
+			"optional explicit ForkID",
+	)
+	errBTGTaprootUnsupported = errors.New(
+		"taproot wallet signing is not enabled for the BTG candidate",
+	)
+	errBTGUnsupportedInput = errors.New(
+		"BTG wallet signing only supports native and nested P2WPKH inputs",
+	)
+	errLegacyBTGSigningUnsupported = errors.New(
+		"legacy SignTransaction does not support BTG ForkID signing",
+	)
 )
 
 // ScriptForOutput returns the address, witness program and redeem script for a
@@ -99,18 +116,17 @@ func (w *Wallet) ComputeInputScript(tx *wire.MsgTx, output *wire.TxOut,
 		if hashType != txscript.SigHashAll &&
 			hashType != forkIDHashType {
 
-			return nil, nil, fmt.Errorf("BTG wallet signing only supports " +
-				"SIGHASH_ALL with optional explicit ForkID")
+			return nil, nil, errBTGUnsupportedSigHash
 		}
+
 		if txscript.IsPayToTaproot(output.PkScript) {
-			return nil, nil, fmt.Errorf("Taproot wallet signing is not " +
-				"enabled for the BTG candidate")
+			return nil, nil, errBTGTaprootUnsupported
 		}
+
 		if !txscript.IsPayToWitnessPubKeyHash(output.PkScript) &&
 			!txscript.IsPayToScriptHash(output.PkScript) {
 
-			return nil, nil, fmt.Errorf("BTG wallet signing only supports " +
-				"native and nested P2WPKH inputs")
+			return nil, nil, errBTGUnsupportedInput
 		}
 	}
 
@@ -118,11 +134,11 @@ func (w *Wallet) ComputeInputScript(tx *wire.MsgTx, output *wire.TxOut,
 	if err != nil {
 		return nil, nil, err
 	}
+
 	if btgSigning && walletAddr.AddrType() != waddrmgr.WitnessPubKey &&
 		walletAddr.AddrType() != waddrmgr.NestedWitnessPubKey {
 
-		return nil, nil, fmt.Errorf("BTG wallet signing only supports " +
-			"native and nested P2WPKH inputs")
+		return nil, nil, errBTGUnsupportedInput
 	}
 
 	privKey, err := walletAddr.PrivKey()
