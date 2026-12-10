@@ -24,11 +24,13 @@ source. It returns a signed transaction for the caller to inspect or submit.
    P2WPKH or P2SH-wrapped P2WPKH. For wrapped inputs the key source looks up
    the compressed key by the outer P2SH address. The signer reconstructs and
    checks the witness program. Witness-v0 signatures use
-   `SIGHASH_ALL | SIGHASH_FORKID`.
+   `SIGHASH_ALL | SIGHASH_FORKID`. The example accepts legacy and witness-v0
+   withdrawal destinations.
 
 ## Run the Core regtest
 
-Set `BTG_TEST_BGOLDD` to the Bitcoin Gold Core 0.21.3 executable.
+Set `BTG_TEST_BGOLDD` to the Bitcoin Gold Core 0.21.3 executable. The
+reference build used commit `4ca55feaad7958d24593f0980aca20784eb54ebc`.
 The test starts its own loopback-only daemon with a temporary datadir and
 fresh keys. It mines through BTG activation, watches a deposit leave and
 rejoin the chain, and asks Core to validate and mine two withdrawals. The

@@ -4,11 +4,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/chain"
 	"github.com/btcsuite/btcwallet/wtxmgr"
 )
+
+func TestWithdrawalRejectsUnqualifiedWitnessVersion(t *testing.T) {
+	keys := newKey(t)
+	prevScript, err := txscript.PayToAddrScript(keys.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deposit := Deposit{Output: wire.TxOut{Value: 50_000, PkScript: prevScript}}
+	destination, err := btcutil.NewAddressTaproot(make([]byte, 32), keys.ChainParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx, err := SignWithdrawal(deposit, destination, 1_000, keys); err == nil || tx != nil {
+		t.Fatal("signed a withdrawal to an unsupported witness version")
+	}
+}
 
 func TestReceiptReplay(t *testing.T) {
 	script := []byte{0x51}

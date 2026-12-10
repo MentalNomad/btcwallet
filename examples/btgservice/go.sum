@@ -1,7 +1,7 @@
-github.com/MentalNomad/btcd v0.0.0-20261210062047-097117a10daf h1:69IuD90qw017ulZNVr7eEJ1m6aRDbwdhQURmeLd2rTw=
-github.com/MentalNomad/btcd v0.0.0-20261210062047-097117a10daf/go.mod h1:eb/1ZF27+JR51NKTr3OswEZqJeDppQsaSDLQrNHrLuY=
-github.com/MentalNomad/btcd/btcutil v0.0.0-20261210062047-097117a10daf h1:l8jSNhA7bRnb++KVU1CKB2RjlOpke6fxZ4c/wZNcvnY=
-github.com/MentalNomad/btcd/btcutil v0.0.0-20261210062047-097117a10daf/go.mod h1:HIRJopjV6tXi52WrBQpeKsL74nXWk/7SBd4Aam6wAi0=
+github.com/MentalNomad/btcd v0.0.0-20261210063633-0c1e0b105b80 h1:4b0lzskA6BH6gaAR+FZwsGx76aQPKkesFDtLiBcB/5s=
+github.com/MentalNomad/btcd v0.0.0-20261210063633-0c1e0b105b80/go.mod h1:eb/1ZF27+JR51NKTr3OswEZqJeDppQsaSDLQrNHrLuY=
+github.com/MentalNomad/btcd/btcutil v0.0.0-20261210063633-0c1e0b105b80 h1:BuC1wM1YuQkx4D7/gDImXg44oGVAYux7f25ovUP8jXw=
+github.com/MentalNomad/btcd/btcutil v0.0.0-20261210063633-0c1e0b105b80/go.mod h1:HIRJopjV6tXi52WrBQpeKsL74nXWk/7SBd4Aam6wAi0=
 github.com/MentalNomad/btcwallet v0.0.0-20261210062323-95df8a96aca7 h1:+PRYvLBjPr6skeTfXmZxgXiThBvTxNtLx58mucTOPIM=
 github.com/MentalNomad/btcwallet v0.0.0-20261210062323-95df8a96aca7/go.mod h1:/Usnf1bQLCHHUvu9YtPjPntEB0faENqc4L2A87ov6Qw=
 github.com/MentalNomad/btcwallet/wallet/txauthor v0.0.0-20261210062323-95df8a96aca7 h1:wdu51WN7DlVNixvj4NhwAZfn6srQBhiEoaEvpV2kOgU=

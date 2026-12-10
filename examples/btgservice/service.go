@@ -60,15 +60,18 @@ func SignWithdrawal(deposit Deposit, destination btcutil.Address, fee btcutil.Am
 	if keys == nil || keys.ChainParams() == nil || keys.ChainParams().BTGActivationHeight == nil {
 		return nil, errors.New("BTG chain parameters required")
 	}
-	if destination == nil || !destination.IsForNet(keys.ChainParams()) {
-		return nil, errors.New("destination belongs to another network")
-	}
 	if fee <= 0 || int64(fee) >= deposit.Output.Value || deposit.Output.Value > btcutil.MaxSatoshi {
 		return nil, errors.New("invalid withdrawal amount or fee")
 	}
 	script, err := txscript.PayToAddrScript(destination)
 	if err != nil {
 		return nil, err
+	}
+	if !destination.IsForNet(keys.ChainParams()) {
+		return nil, errors.New("destination belongs to another network")
+	}
+	if witness, ok := destination.(interface{ WitnessVersion() byte }); ok && witness.WitnessVersion() != 0 {
+		return nil, errors.New("withdrawal destination uses an unsupported witness version")
 	}
 	tx := wire.NewMsgTx(2)
 	tx.AddTxIn(wire.NewTxIn(&deposit.OutPoint, nil, nil))
