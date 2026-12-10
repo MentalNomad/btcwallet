@@ -49,7 +49,7 @@ func TestBitcoindClientOutboundPermitRequiresRelease(t *testing.T) {
 	require.NoError(t, client.SetOutboundPermit(func(
 		[]*wire.MsgTx) (func(), error) {
 
-		return nil, ErrOutboundDeferred
+		return nil, nil //nolint:nilnil // Simulate a missing release hook.
 	}))
 	_, err := client.SendRawTransaction(wire.NewMsgTx(2), false)
 	require.ErrorIs(t, err, ErrOutboundDeferred)
