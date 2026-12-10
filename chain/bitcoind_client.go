@@ -126,56 +126,40 @@ type OutboundPermit func([]*wire.MsgTx) (func(), error)
 // Refusing replacement prevents a later caller from silently removing it.
 func (c *BitcoindClient) SetOutboundPermit(permit OutboundPermit) error {
 	if permit == nil {
-		return errors.New("nil outbound permit")
+		return errNilOutboundPermit
 	}
+
 	c.outboundMu.Lock()
 	defer c.outboundMu.Unlock()
+
 	if c.outboundPermit != nil || atomic.LoadInt32(&c.started) != 0 {
-		return errors.New("outbound permit already set or client started")
+		return errOutboundPermitAlreadySet
 	}
+
 	c.outboundPermit = permit
+
 	return nil
-}
-
-func (c *BitcoindClient) beginOutbound(
-	txns []*wire.MsgTx) (func(), error) {
-
-	c.outboundMu.RLock()
-	permit := c.outboundPermit
-	c.outboundMu.RUnlock()
-	if permit == nil {
-		return func() {}, nil
-	}
-	release, err := permit(txns)
-	if err != nil {
-		if release != nil {
-			release()
-		}
-		// Return this directly, before RPC error mapping. The wallet must
-		// recognize a local deferral and keep its unmined record.
-		return nil, fmt.Errorf("%w: %w", ErrOutboundDeferred, err)
-	}
-	if release == nil {
-		return nil, ErrOutboundDeferred
-	}
-	return release, nil
 }
 
 // snapshotOutbound gives the policy and RPC independent deep copies. A
 // policy may inspect or accidentally mutate its copy without changing the
 // exact bytes subsequently submitted to Core.
-func snapshotOutbound(txns []*wire.MsgTx) (send, policy []*wire.MsgTx,
-	err error) {
+//
+//nolint:whitespace // Go requires the brace after a wrapped function signature.
+func snapshotOutbound(txns []*wire.MsgTx) ([]*wire.MsgTx, []*wire.MsgTx,
+	error) {
+	send := make([]*wire.MsgTx, len(txns))
 
-	send = make([]*wire.MsgTx, len(txns))
-	policy = make([]*wire.MsgTx, len(txns))
+	policy := make([]*wire.MsgTx, len(txns))
 	for i, tx := range txns {
 		if tx == nil {
 			return nil, nil, ErrInvalidParam
 		}
+
 		send[i] = tx.Copy()
 		policy[i] = send[i].Copy()
 	}
+
 	return send, policy, nil
 }
 
@@ -185,10 +169,12 @@ func sameOutboundSnapshots(send, policy []*wire.MsgTx) bool {
 	if len(send) != len(policy) {
 		return false
 	}
+
 	for i := range send {
 		if send[i] == nil || policy[i] == nil {
 			return false
 		}
+
 		var sendBytes, policyBytes bytes.Buffer
 		if send[i].Serialize(&sendBytes) != nil ||
 			policy[i].Serialize(&policyBytes) != nil ||
@@ -197,6 +183,7 @@ func sameOutboundSnapshots(send, policy []*wire.MsgTx) bool {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -315,14 +302,17 @@ func (c *BitcoindClient) SendRawTransaction(tx *wire.MsgTx,
 	if err != nil {
 		return nil, err
 	}
+
 	release, err := c.beginOutbound(policyTxns)
 	if err != nil {
 		return nil, err
 	}
+
 	if !sameOutboundSnapshots(sendTxns, policyTxns) {
 		release()
 		return nil, ErrOutboundDeferred
 	}
+
 	defer release()
 
 	txid, err := c.chainConn.client.SendRawTransaction(
@@ -392,27 +382,21 @@ func (c *BitcoindClient) SubmitPackage(txns []*wire.MsgTx,
 
 	// Snapshot every package member before the permit checks it. Separate
 	// copies are retained for the RPC below.
-	if len(txns) == 0 {
-		return nil, fmt.Errorf("%w: no transactions provided",
-			rpcclient.ErrInvalidParam)
-	}
-	if len(txns) > maxPackageTxns {
-		return nil, fmt.Errorf("%w: too many transactions provided",
-			rpcclient.ErrInvalidParam)
-	}
-	signedTxns, policyTxns, err := snapshotOutbound(txns)
+	signedTxns, policyTxns, err := preparePackage(txns)
 	if err != nil {
-		return nil, fmt.Errorf("%w: nil transaction",
-			rpcclient.ErrInvalidParam)
+		return nil, err
 	}
+
 	release, err := c.beginOutbound(policyTxns)
 	if err != nil {
 		return nil, err
 	}
+
 	if !sameOutboundSnapshots(signedTxns, policyTxns) {
 		release()
 		return nil, ErrOutboundDeferred
 	}
+
 	defer release()
 
 	// Gate on the backend version so an unsupported backend returns a
@@ -430,19 +414,9 @@ func (c *BitcoindClient) SubmitPackage(txns []*wire.MsgTx,
 			version)
 	}
 
-	// Serialize each transaction to a hex string, preserving the
-	// topological order (parents first, child last) the caller provides.
-	rawTxns := make([]string, 0, len(signedTxns))
-	for _, tx := range signedTxns {
-		buf := bytes.NewBuffer(make([]byte, 0, tx.SerializeSize()))
-
-		err := tx.Serialize(buf)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w",
-				rpcclient.ErrInvalidParam, err)
-		}
-
-		rawTxns = append(rawTxns, hex.EncodeToString(buf.Bytes()))
+	rawTxns, err := serializePackageTxns(signedTxns)
+	if err != nil {
+		return nil, err
 	}
 
 	// The submitpackage RPC exposes a maxburnamount limit too, which we
@@ -466,6 +440,44 @@ func (c *BitcoindClient) SubmitPackage(txns []*wire.MsgTx,
 	return &result, nil
 }
 
+//nolint:whitespace // Wrapped return type keeps this signature readable.
+func preparePackage(txns []*wire.MsgTx) ([]*wire.MsgTx, []*wire.MsgTx,
+	error) {
+	if len(txns) == 0 {
+		return nil, nil, fmt.Errorf("%w: no transactions provided",
+			rpcclient.ErrInvalidParam)
+	}
+
+	if len(txns) > maxPackageTxns {
+		return nil, nil, fmt.Errorf("%w: too many transactions provided",
+			rpcclient.ErrInvalidParam)
+	}
+
+	signedTxns, policyTxns, err := snapshotOutbound(txns)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: nil transaction",
+			rpcclient.ErrInvalidParam)
+	}
+
+	return signedTxns, policyTxns, nil
+}
+
+func serializePackageTxns(txns []*wire.MsgTx) ([]string, error) {
+	rawTxns := make([]string, 0, len(txns))
+	for _, tx := range txns {
+		buf := bytes.NewBuffer(make([]byte, 0, tx.SerializeSize()))
+
+		err := tx.Serialize(buf)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", rpcclient.ErrInvalidParam, err)
+		}
+
+		rawTxns = append(rawTxns, hex.EncodeToString(buf.Bytes()))
+	}
+
+	return rawTxns, nil
+}
+
 // maxPackageTxns is the maximum number of transactions a single submitpackage
 // call may contain. It mirrors bitcoind's MAX_PACKAGE_COUNT (see
 // src/policy/packages.h), which caps a package at 25 transactions.
@@ -485,7 +497,8 @@ func (c *BitcoindClient) Notifications() <-chan interface{} {
 func (c *BitcoindClient) NotifyReceived(addrs []btcutil.Address) error {
 	c.updateWatchedFilters(addrs)
 
-	if err := c.NotifyBlocks(); err != nil {
+	err := c.NotifyBlocks()
+	if err != nil {
 		return fmt.Errorf("unable to start block notifications: %w", err)
 	}
 
@@ -498,7 +511,8 @@ func (c *BitcoindClient) NotifySpent(outPoints []*wire.OutPoint) error {
 	// Send the outpoints so the client will cache them.
 	c.updateWatchedFilters(outPoints)
 
-	if err := c.NotifyBlocks(); err != nil {
+	err := c.NotifyBlocks()
+	if err != nil {
 		return fmt.Errorf("unable to start block notifications: %w", err)
 	}
 
@@ -543,7 +557,8 @@ func (c *BitcoindClient) NotifySpent(outPoints []*wire.OutPoint) error {
 func (c *BitcoindClient) NotifyTx(txids []chainhash.Hash) error {
 	c.updateWatchedFilters(txids)
 
-	if err := c.NotifyBlocks(); err != nil {
+	err := c.NotifyBlocks()
+	if err != nil {
 		return fmt.Errorf("unable to start block notifications: %w", err)
 	}
 
@@ -728,6 +743,7 @@ func (c *BitcoindClient) Start(_ context.Context) error {
 		c.outboundMu.Unlock()
 		return nil
 	}
+
 	c.outboundMu.Unlock()
 
 	// Start the notification queue and immediately dispatch a
@@ -834,13 +850,17 @@ func (c *BitcoindClient) ntfnHandler() {
 				func(block *wire.MsgBlock, height int32) {
 					c.filterBlock(block, height, true)
 				}, retryTicker.C, c.quit, func(err error) {
-					log.Errorf("Unable to process chain reorg; retrying: %v", err)
+					log.Errorf(
+						"Unable to process chain reorg; retrying: %v", err,
+					)
 				},
 			)
 			retryTicker.Stop()
+
 			if err != nil {
 				return
 			}
+
 			c.bestBlockMtx.Lock()
 			c.bestBlock = bestBlock
 			c.bestBlockMtx.Unlock()
@@ -1010,9 +1030,9 @@ func (c *BitcoindClient) reorg(currentBlock waddrmgr.BlockStamp,
 }
 
 type reorgBlockSource interface {
-	GetBlockHeight(*chainhash.Hash) (int32, error)
-	GetBlock(*chainhash.Hash) (*wire.MsgBlock, error)
-	GetBlockHeader(*chainhash.Hash) (*wire.BlockHeader, error)
+	GetBlockHeight(hash *chainhash.Hash) (int32, error)
+	GetBlock(hash *chainhash.Hash) (*wire.MsgBlock, error)
+	GetBlockHeader(hash *chainhash.Hash) (*wire.BlockHeader, error)
 }
 
 type blockAtHeight struct {
@@ -1032,6 +1052,7 @@ func processReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
 	onConnect func(*wire.MsgBlock, int32)) (waddrmgr.BlockStamp, error) {
 
 	bestHash := reorgBlock.BlockHash()
+
 	bestHeight, err := source.GetBlockHeight(&bestHash)
 	if err != nil {
 		return currentBlock, fmt.Errorf("unable to get block height for %v: %w",
@@ -1041,112 +1062,34 @@ func processReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
 	log.Debugf("Possible reorg at block: height=%v, hash=%v", bestHeight,
 		bestHash)
 
-	oldHash := currentBlock.Hash
-	oldHeight := currentBlock.Height
-	oldTime := currentBlock.Timestamp
-	newBlock := reorgBlock
-	newHeight := bestHeight
-	var blocksToDisconnect []blockAtHeight
-	var blocksToConnect []blockAtHeight
+	plan := newReorgPlan(currentBlock, reorgBlock, bestHeight)
 
-	// Disconnect old blocks until both tips are at the same height.
-	for oldHeight > newHeight {
-		if oldHeight == 0 {
-			return currentBlock, fmt.Errorf("reorg passed genesis")
-		}
-
-		oldHeader, err := source.GetBlockHeader(&oldHash)
-		if err != nil {
-			return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
-				oldHash, err)
-		}
-
-		blocksToDisconnect = append(blocksToDisconnect, blockAtHeight{
-			hash: oldHash, height: oldHeight, timestamp: oldTime,
-		})
-		oldHash = oldHeader.PrevBlock
-		oldHeight--
-		if oldHeight >= 0 {
-			parentHeader, err := source.GetBlockHeader(&oldHash)
-			if err != nil {
-				return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
-					oldHash, err)
-			}
-			oldTime = parentHeader.Timestamp
-		}
+	err = plan.disconnectToHeight(source)
+	if err != nil {
+		return currentBlock, err
 	}
 
-	// Collect candidate blocks while bringing its tip to the old height.
-	for newHeight > oldHeight {
-		blocksToConnect = append(blocksToConnect, blockAtHeight{
-			block: newBlock, height: newHeight,
-		})
-		if newHeight == 0 {
-			return currentBlock, fmt.Errorf("candidate chain passed genesis")
-		}
-
-		parentHash := newBlock.Header.PrevBlock
-		newBlock, err = source.GetBlock(&parentHash)
-		if err != nil {
-			return currentBlock, fmt.Errorf("unable to get block %v: %w",
-				parentHash, err)
-		}
-		newHeight--
+	err = plan.connectToHeight(source)
+	if err != nil {
+		return currentBlock, err
 	}
 
-	// Walk both branches until their hashes match. The matching block remains
-	// connected; only blocks above it are reported as disconnected/connected.
-	for oldHash != newBlock.BlockHash() {
-		if oldHeight == 0 {
-			return currentBlock, fmt.Errorf("reorg branches do not share genesis")
-		}
-
-		oldHeader, err := source.GetBlockHeader(&oldHash)
-		if err != nil {
-			return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
-				oldHash, err)
-		}
-
-		blocksToDisconnect = append(blocksToDisconnect, blockAtHeight{
-			hash: oldHash, height: oldHeight, timestamp: oldTime,
-		})
-		oldHash = oldHeader.PrevBlock
-		oldHeight--
-		if oldHeight >= 0 {
-			parentHeader, err := source.GetBlockHeader(&oldHash)
-			if err != nil {
-				return currentBlock, fmt.Errorf("unable to get block header for %v: %w",
-					oldHash, err)
-			}
-			oldTime = parentHeader.Timestamp
-		}
-
-		blocksToConnect = append(blocksToConnect, blockAtHeight{
-			block: newBlock, height: newHeight,
-		})
-		if newHeight == 0 {
-			return currentBlock, fmt.Errorf("candidate chain passed genesis")
-		}
-
-		parentHash := newBlock.Header.PrevBlock
-		newBlock, err = source.GetBlock(&parentHash)
-		if err != nil {
-			return currentBlock, fmt.Errorf("unable to get block %v: %w",
-				parentHash, err)
-		}
-		newHeight--
+	err = plan.findCommonAncestor(source)
+	if err != nil {
+		return currentBlock, err
 	}
 
-	bestBlock := waddrmgr.BlockStamp{
-		Hash: oldHash, Height: oldHeight, Timestamp: oldTime,
-	}
-	for _, block := range blocksToDisconnect {
+	bestBlock := plan.bestBlock()
+	for _, block := range plan.blocksToDisconnect {
 		hash := block.hash
-		log.Debugf("Disconnecting block: height=%v, hash=%v", block.height, hash)
+		log.Debugf(
+			"Disconnecting block: height=%v, hash=%v", block.height, hash,
+		)
 		onDisconnect(&hash, block.height, block.timestamp)
 	}
-	for i := len(blocksToConnect) - 1; i >= 0; i-- {
-		block := blocksToConnect[i]
+
+	for i := len(plan.blocksToConnect) - 1; i >= 0; i-- {
+		block := plan.blocksToConnect[i]
 		onConnect(block.block, block.height)
 		bestBlock = waddrmgr.BlockStamp{
 			Hash: block.block.BlockHash(), Height: block.height,
@@ -1157,6 +1100,138 @@ func processReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
 	return bestBlock, nil
 }
 
+type reorgPlan struct {
+	oldHash            chainhash.Hash
+	oldHeight          int32
+	oldTime            time.Time
+	newBlock           *wire.MsgBlock
+	newHeight          int32
+	blocksToDisconnect []blockAtHeight
+	blocksToConnect    []blockAtHeight
+}
+
+//nolint:whitespace // Go requires the brace after a wrapped function signature.
+func newReorgPlan(currentBlock waddrmgr.BlockStamp,
+	reorgBlock *wire.MsgBlock, bestHeight int32) *reorgPlan {
+	return &reorgPlan{
+		oldHash: currentBlock.Hash, oldHeight: currentBlock.Height,
+		oldTime: currentBlock.Timestamp, newBlock: reorgBlock,
+		newHeight: bestHeight,
+	}
+}
+
+func (plan *reorgPlan) disconnectToHeight(source reorgBlockSource) error {
+	for plan.oldHeight > plan.newHeight {
+		if plan.oldHeight == 0 {
+			return errReorgPassedGenesis
+		}
+
+		oldHeader, err := source.GetBlockHeader(&plan.oldHash)
+		if err != nil {
+			return fmt.Errorf("unable to get block header for %v: %w",
+				plan.oldHash, err)
+		}
+
+		plan.blocksToDisconnect = append(plan.blocksToDisconnect, blockAtHeight{
+			hash: plan.oldHash, height: plan.oldHeight,
+			timestamp: plan.oldTime,
+		})
+		plan.oldHash = oldHeader.PrevBlock
+		plan.oldHeight--
+
+		if plan.oldHeight >= 0 {
+			parentHeader, err := source.GetBlockHeader(&plan.oldHash)
+			if err != nil {
+				return fmt.Errorf("unable to get block header for %v: %w",
+					plan.oldHash, err)
+			}
+
+			plan.oldTime = parentHeader.Timestamp
+		}
+	}
+
+	return nil
+}
+
+func (plan *reorgPlan) connectToHeight(source reorgBlockSource) error {
+	for plan.newHeight > plan.oldHeight {
+		plan.blocksToConnect = append(plan.blocksToConnect, blockAtHeight{
+			block: plan.newBlock, height: plan.newHeight,
+		})
+		if plan.newHeight == 0 {
+			return errCandidateChainPassedGenesis
+		}
+
+		parentHash := plan.newBlock.Header.PrevBlock
+
+		block, err := source.GetBlock(&parentHash)
+		if err != nil {
+			return fmt.Errorf("unable to get block %v: %w", parentHash, err)
+		}
+
+		plan.newBlock = block
+		plan.newHeight--
+	}
+
+	return nil
+}
+
+func (plan *reorgPlan) findCommonAncestor(source reorgBlockSource) error {
+	for plan.oldHash != plan.newBlock.BlockHash() {
+		if plan.oldHeight == 0 {
+			return errReorgBranchesDoNotShareGenesis
+		}
+
+		oldHeader, err := source.GetBlockHeader(&plan.oldHash)
+		if err != nil {
+			return fmt.Errorf("unable to get block header for %v: %w",
+				plan.oldHash, err)
+		}
+
+		plan.blocksToDisconnect = append(plan.blocksToDisconnect, blockAtHeight{
+			hash: plan.oldHash, height: plan.oldHeight,
+			timestamp: plan.oldTime,
+		})
+		plan.oldHash = oldHeader.PrevBlock
+		plan.oldHeight--
+
+		if plan.oldHeight >= 0 {
+			parentHeader, err := source.GetBlockHeader(&plan.oldHash)
+			if err != nil {
+				return fmt.Errorf("unable to get block header for %v: %w",
+					plan.oldHash, err)
+			}
+
+			plan.oldTime = parentHeader.Timestamp
+		}
+
+		plan.blocksToConnect = append(plan.blocksToConnect, blockAtHeight{
+			block: plan.newBlock, height: plan.newHeight,
+		})
+		if plan.newHeight == 0 {
+			return errCandidateChainPassedGenesis
+		}
+
+		parentHash := plan.newBlock.Header.PrevBlock
+
+		block, err := source.GetBlock(&parentHash)
+		if err != nil {
+			return fmt.Errorf("unable to get block %v: %w", parentHash, err)
+		}
+
+		plan.newBlock = block
+		plan.newHeight--
+	}
+
+	return nil
+}
+
+func (plan *reorgPlan) bestBlock() waddrmgr.BlockStamp {
+	return waddrmgr.BlockStamp{
+		Hash: plan.oldHash, Height: plan.oldHeight, Timestamp: plan.oldTime,
+	}
+}
+
 // retryReorg retains a failed notification and retries it until chain reads
 // succeed or shutdown is requested. No callback is emitted on a failed read.
 func retryReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
@@ -1164,6 +1239,7 @@ func retryReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
 	onDisconnect func(*chainhash.Hash, int32, time.Time),
 	onConnect func(*wire.MsgBlock, int32), retry <-chan time.Time,
 	quit <-chan struct{}, onError func(error)) (waddrmgr.BlockStamp, error) {
+
 	for {
 		bestBlock, err := processReorg(
 			currentBlock, reorgBlock, source, onDisconnect, onConnect,
@@ -1171,7 +1247,9 @@ func retryReorg(currentBlock waddrmgr.BlockStamp, reorgBlock *wire.MsgBlock,
 		if err == nil {
 			return bestBlock, nil
 		}
+
 		onError(err)
+
 		select {
 		case <-retry:
 		case <-quit:
@@ -1636,6 +1714,34 @@ func (c *BitcoindClient) LookupInputMempoolSpend(op wire.OutPoint) (
 	chainhash.Hash, bool) {
 
 	return c.chainConn.events.LookupInputSpend(op)
+}
+
+//nolint:whitespace // Go requires the brace after a wrapped method signature.
+func (c *BitcoindClient) beginOutbound(
+	txns []*wire.MsgTx) (func(), error) {
+	c.outboundMu.RLock()
+	permit := c.outboundPermit
+	c.outboundMu.RUnlock()
+
+	if permit == nil {
+		return func() {}, nil
+	}
+
+	release, err := permit(txns)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		// Return this directly, before RPC error mapping. The wallet must
+		// recognize a local deferral and keep its unmined record.
+		return nil, fmt.Errorf("%w: %w", ErrOutboundDeferred, err)
+	}
+
+	if release == nil {
+		return nil, ErrOutboundDeferred
+	}
+
+	return release, nil
 }
 
 // resetWatchedFilters empties the maps used to track outpoints, addresses, and

@@ -77,8 +77,8 @@ type bitcoindRPCPollingEvents struct {
 // without starting a node.
 type blockPollingClient interface {
 	GetBlockChainInfo() (*btcjson.GetBlockChainInfoResult, error)
-	GetBlockHash(int64) (*chainhash.Hash, error)
-	GetBlock(*chainhash.Hash) (*wire.MsgBlock, error)
+	GetBlockHash(height int64) (*chainhash.Hash, error)
+	GetBlock(hash *chainhash.Hash) (*wire.MsgBlock, error)
 }
 
 // blockPollState tracks the last tip represented by block notifications.
@@ -92,6 +92,7 @@ type blockPollState struct {
 // a reorg trigger. The caller commits the returned cursor after delivery.
 func (s *blockPollState) poll(client blockPollingClient) ([]*wire.MsgBlock,
 	int32, chainhash.Hash, error) {
+
 	info, err := client.GetBlockChainInfo()
 	if err != nil {
 		return nil, s.height, s.hash, err
@@ -110,7 +111,9 @@ func (s *blockPollState) poll(client blockPollingClient) ([]*wire.MsgBlock,
 
 	if info.Blocks > s.height {
 		var blocks []*wire.MsgBlock
+
 		nextHeight := s.height
+
 		nextHash := s.hash
 		for height := s.height + 1; height <= info.Blocks; height++ {
 			blockHash, err := client.GetBlockHash(int64(height))
@@ -217,6 +220,7 @@ func (b *bitcoindRPCPollingEvents) Start() error {
 	}
 
 	b.wg.Add(2)
+
 	go b.blockEventHandlerRPC(info.Blocks, *bestHash)
 	go b.txEventHandlerRPC()
 	return nil
@@ -265,6 +269,7 @@ func (b *bitcoindRPCPollingEvents) LookupInputSpend(
 // have a new block every so often.
 func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32,
 	startHash chainhash.Hash) {
+
 	b.blockEventHandlerRPCWithClient(b.client, startHeight, startHash)
 }
 
@@ -272,6 +277,7 @@ func (b *bitcoindRPCPollingEvents) blockEventHandlerRPC(startHeight int32,
 // small RPC seam so queue delivery and cursor commits can be verified.
 func (b *bitcoindRPCPollingEvents) blockEventHandlerRPCWithClient(
 	client blockPollingClient, startHeight int32, startHash chainhash.Hash) {
+
 	defer b.wg.Done()
 
 	ticker := time.NewTicker(b.cfg.BlockPollingInterval)

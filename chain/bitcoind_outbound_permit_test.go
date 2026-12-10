@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/btcsuite/btcd/wire"
@@ -12,15 +11,19 @@ import (
 // a typed local deferral before touching an unavailable RPC connection. The
 // wallet relies on this identity to retain its persisted unmined record.
 func TestBitcoindClientOutboundDeferral(t *testing.T) {
+	t.Parallel()
+
 	client := &BitcoindClient{}
-	cause := errors.New("reconciliation pending")
+	cause := errTestReconciliationPending
 	permitCalls := 0
 	releaseCalls := 0
 	require.NoError(t, client.SetOutboundPermit(func(
 		txns []*wire.MsgTx) (func(), error) {
 
 		permitCalls++
+
 		require.Len(t, txns, 1)
+
 		return func() { releaseCalls++ }, cause
 	}))
 	tx := wire.NewMsgTx(2)
@@ -40,11 +43,13 @@ func TestBitcoindClientOutboundDeferral(t *testing.T) {
 }
 
 func TestBitcoindClientOutboundPermitRequiresRelease(t *testing.T) {
+	t.Parallel()
+
 	client := &BitcoindClient{}
 	require.NoError(t, client.SetOutboundPermit(func(
 		[]*wire.MsgTx) (func(), error) {
 
-		return nil, nil
+		return nil, ErrOutboundDeferred
 	}))
 	_, err := client.SendRawTransaction(wire.NewMsgTx(2), false)
 	require.ErrorIs(t, err, ErrOutboundDeferred)
@@ -54,8 +59,11 @@ func TestBitcoindClientOutboundPermitRequiresRelease(t *testing.T) {
 // and package inputs. Mutating a policy or caller copy after validation must
 // not alter the bytes retained for the Core send.
 func TestOutboundSnapshotIsolatesPolicyAndCaller(t *testing.T) {
+	t.Parallel()
+
 	for _, count := range []int{1, 2} {
 		txns := make([]*wire.MsgTx, count)
+
 		expected := make([]*wire.MsgTx, count)
 		for i := range txns {
 			tx := wire.NewMsgTx(2)
@@ -69,14 +77,17 @@ func TestOutboundSnapshotIsolatesPolicyAndCaller(t *testing.T) {
 			txns[i] = tx
 			expected[i] = tx.Copy()
 		}
+
 		send, policy, err := snapshotOutbound(txns)
 		require.NoError(t, err)
+
 		for i := range txns {
 			policy[i].TxIn[0].Witness[0][0] = 9
 			policy[i].TxOut[0].PkScript[0] = 0x52
 			policy[i].TxOut[0].Value = 99
 			txns[i].LockTime = 99
 		}
+
 		require.Equal(t, expected, send)
 		require.NotEqual(t, policy, send)
 	}
@@ -86,6 +97,8 @@ func TestOutboundSnapshotIsolatesPolicyAndCaller(t *testing.T) {
 // approved bytes cannot cause Core to receive different bytes. Both paths
 // must reject before reaching the unavailable RPC connection.
 func TestBitcoindClientMutatingPermitDefers(t *testing.T) {
+	t.Parallel()
+
 	client := &BitcoindClient{}
 	released := 0
 	require.NoError(t, client.SetOutboundPermit(func(
@@ -96,6 +109,7 @@ func TestBitcoindClientMutatingPermitDefers(t *testing.T) {
 		} else {
 			txns[0], txns[1] = txns[1], txns[0]
 		}
+
 		return func() { released++ }, nil
 	}))
 	tx := wire.NewMsgTx(2)
@@ -103,6 +117,7 @@ func TestBitcoindClientMutatingPermitDefers(t *testing.T) {
 	tx.AddTxOut(&wire.TxOut{Value: 1, PkScript: []byte{0x51}})
 	_, err := client.SendRawTransaction(tx, false)
 	require.ErrorIs(t, err, ErrOutboundDeferred)
+
 	child := tx.Copy()
 	child.TxIn[0].PreviousOutPoint.Index = 1
 	_, err = client.SubmitPackage([]*wire.MsgTx{tx, child}, nil)

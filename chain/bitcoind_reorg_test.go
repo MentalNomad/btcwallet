@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -20,17 +19,21 @@ type testChain struct {
 
 type oneShotBlockFailure struct {
 	*testChain
+
 	failHash chainhash.Hash
 	err      error
 }
 
 func (c *oneShotBlockFailure) GetBlock(hash *chainhash.Hash) (
 	*wire.MsgBlock, error) {
+
 	if c.err != nil && *hash == c.failHash {
 		err := c.err
 		c.err = nil
+
 		return nil, err
 	}
+
 	return c.testChain.GetBlock(hash)
 }
 
@@ -41,6 +44,38 @@ func newTestChain() *testChain {
 	}
 }
 
+func (c *testChain) GetBlockHeight(hash *chainhash.Hash) (int32, error) {
+	height, ok := c.heights[*hash]
+	if !ok {
+		return 0, fmt.Errorf("%w: %v", errTestUnknownBlock, hash)
+	}
+
+	return height, nil
+}
+
+func (c *testChain) GetBlock(hash *chainhash.Hash) (*wire.MsgBlock, error) {
+	block, ok := c.blocks[*hash]
+	if !ok {
+		return nil, fmt.Errorf("%w: %v", errTestUnknownBlock, hash)
+	}
+
+	return block, nil
+}
+
+func (c *testChain) GetBlockHeader(hash *chainhash.Hash) (*wire.BlockHeader,
+	error) {
+
+	block, err := c.GetBlock(hash)
+	if err != nil {
+		return nil, err
+	}
+
+	header := block.Header
+
+	return &header, nil
+}
+
+//nolint:whitespace // Wrapped helper signature keeps this fixture readable.
 func (c *testChain) addBlock(t *testing.T, parent *wire.MsgBlock,
 	height int32, nonce uint32) *wire.MsgBlock {
 	t.Helper()
@@ -49,6 +84,7 @@ func (c *testChain) addBlock(t *testing.T, parent *wire.MsgBlock,
 	if parent != nil {
 		previous = parent.BlockHash()
 	}
+
 	block := &wire.MsgBlock{Header: wire.BlockHeader{
 		Version:   1,
 		PrevBlock: previous,
@@ -59,33 +95,8 @@ func (c *testChain) addBlock(t *testing.T, parent *wire.MsgBlock,
 	hash := block.BlockHash()
 	c.blocks[hash] = block
 	c.heights[hash] = height
+
 	return block
-}
-
-func (c *testChain) GetBlockHeight(hash *chainhash.Hash) (int32, error) {
-	height, ok := c.heights[*hash]
-	if !ok {
-		return 0, fmt.Errorf("unknown block %v", hash)
-	}
-	return height, nil
-}
-
-func (c *testChain) GetBlock(hash *chainhash.Hash) (*wire.MsgBlock, error) {
-	block, ok := c.blocks[*hash]
-	if !ok {
-		return nil, fmt.Errorf("unknown block %v", hash)
-	}
-	return block, nil
-}
-
-func (c *testChain) GetBlockHeader(hash *chainhash.Hash) (*wire.BlockHeader,
-	error) {
-	block, err := c.GetBlock(hash)
-	if err != nil {
-		return nil, err
-	}
-	header := block.Header
-	return &header, nil
 }
 
 type pollSnapshotClient struct {
@@ -95,33 +106,42 @@ type pollSnapshotClient struct {
 	blockError error
 }
 
+//nolint:lll // This interface method must return the concrete RPC result type.
 func (c *pollSnapshotClient) GetBlockChainInfo() (*btcjson.GetBlockChainInfoResult,
 	error) {
+
 	if c.info == nil {
-		return nil, errors.New("missing chain snapshot")
+		return nil, errTestMissingSnapshot
 	}
+
 	info := *c.info
+
 	return &info, nil
 }
 
 func (c *pollSnapshotClient) GetBlockHash(height int64) (*chainhash.Hash,
 	error) {
+
 	hash, ok := c.heights[height]
 	if !ok {
-		return nil, fmt.Errorf("unknown height %d", height)
+		return nil, fmt.Errorf("%w: %d", errTestUnknownHeight, height)
 	}
+
 	return &hash, nil
 }
 
 func (c *pollSnapshotClient) GetBlock(hash *chainhash.Hash) (*wire.MsgBlock,
 	error) {
+
 	if c.blockError != nil {
 		return nil, c.blockError
 	}
+
 	block, ok := c.blocks[*hash]
 	if !ok {
-		return nil, fmt.Errorf("unknown block %v", hash)
+		return nil, fmt.Errorf("%w: %v", errTestUnknownBlock, hash)
 	}
+
 	return block, nil
 }
 
@@ -134,6 +154,8 @@ func setSnapshot(client *pollSnapshotClient, tip *wire.MsgBlock, height int32) {
 }
 
 func TestBlockPollStateDetectsTipReplacementAndExtension(t *testing.T) {
+	t.Parallel()
+
 	require := require.New(t)
 	chain := newTestChain()
 	genesis := chain.addBlock(t, nil, 0, 1)
@@ -188,6 +210,8 @@ func TestBlockPollStateDetectsTipReplacementAndExtension(t *testing.T) {
 }
 
 func TestBlockPollStatePreservesCursorOnRPCError(t *testing.T) {
+	t.Parallel()
+
 	require := require.New(t)
 	chain := newTestChain()
 	genesis := chain.addBlock(t, nil, 0, 31)
@@ -196,9 +220,10 @@ func TestBlockPollStatePreservesCursorOnRPCError(t *testing.T) {
 	new2 := chain.addBlock(t, genesis, 1, 34)
 	client := &pollSnapshotClient{
 		blocks:     chain.blocks,
-		blockError: errors.New("temporary block read failure"),
+		blockError: errTestTransientBlockRead,
 	}
 	setSnapshot(client, new2, 1)
+
 	state := blockPollState{height: 2, hash: old2.BlockHash()}
 
 	blocks, height, hash, err := state.poll(client)
@@ -216,6 +241,8 @@ func TestBlockPollStatePreservesCursorOnRPCError(t *testing.T) {
 }
 
 func TestProcessReorgOrdersSameHeightShorterAndExtension(t *testing.T) {
+	t.Parallel()
+
 	chain := newTestChain()
 	genesis := chain.addBlock(t, nil, 0, 10)
 	old1 := chain.addBlock(t, genesis, 1, 11)
@@ -228,6 +255,8 @@ func TestProcessReorgOrdersSameHeightShorterAndExtension(t *testing.T) {
 	new4 := chain.addBlock(t, new3, 4, 24)
 
 	t.Run("same height", func(t *testing.T) {
+		t.Parallel()
+
 		assertReorgEvents(t, chain, old3, new3,
 			[]*wire.MsgBlock{old3, old2, old1},
 			[]*wire.MsgBlock{new1, new2, new3},
@@ -235,6 +264,8 @@ func TestProcessReorgOrdersSameHeightShorterAndExtension(t *testing.T) {
 	})
 
 	t.Run("shorter replacement", func(t *testing.T) {
+		t.Parallel()
+
 		assertReorgEvents(t, chain, old4, new2,
 			[]*wire.MsgBlock{old4, old3, old2, old1},
 			[]*wire.MsgBlock{new1, new2},
@@ -242,6 +273,8 @@ func TestProcessReorgOrdersSameHeightShorterAndExtension(t *testing.T) {
 	})
 
 	t.Run("longer replacement", func(t *testing.T) {
+		t.Parallel()
+
 		assertReorgEvents(t, chain, old3, new4,
 			[]*wire.MsgBlock{old3, old2, old1},
 			[]*wire.MsgBlock{new1, new2, new3, new4},
@@ -249,6 +282,8 @@ func TestProcessReorgOrdersSameHeightShorterAndExtension(t *testing.T) {
 	})
 
 	t.Run("extension", func(t *testing.T) {
+		t.Parallel()
+
 		assertReorgEvents(t, chain, old2, old3,
 			nil, []*wire.MsgBlock{old3},
 		)
@@ -256,6 +291,8 @@ func TestProcessReorgOrdersSameHeightShorterAndExtension(t *testing.T) {
 }
 
 func TestProcessReorgDoesNotEmitEventsUntilAllReadsSucceed(t *testing.T) {
+	t.Parallel()
+
 	require := require.New(t)
 	chain := newTestChain()
 	genesis := chain.addBlock(t, nil, 0, 71)
@@ -266,12 +303,14 @@ func TestProcessReorgDoesNotEmitEventsUntilAllReadsSucceed(t *testing.T) {
 
 	source := &oneShotBlockFailure{
 		testChain: chain, failHash: new1.BlockHash(),
-		err: errors.New("temporary replacement block read failure"),
+		err: errTestTransientReplacement,
 	}
 	current := waddrmgr.BlockStamp{
 		Hash: old2.BlockHash(), Height: 2, Timestamp: old2.Header.Timestamp,
 	}
+
 	var events []chainhash.Hash
+
 	disconnect := func(hash *chainhash.Hash, _ int32, _ time.Time) {
 		events = append(events, *hash)
 	}
@@ -291,7 +330,9 @@ func TestProcessReorgDoesNotEmitEventsUntilAllReadsSucceed(t *testing.T) {
 	require.Equal(new2.BlockHash(), best.Hash)
 }
 
-func TestRetryReorgRetriesSameNotificationAfterTransientReadFailure(t *testing.T) {
+func TestRetryReorgRetriesSameNotification(t *testing.T) {
+	t.Parallel()
+
 	require := require.New(t)
 	chain := newTestChain()
 	genesis := chain.addBlock(t, nil, 0, 81)
@@ -301,7 +342,7 @@ func TestRetryReorgRetriesSameNotificationAfterTransientReadFailure(t *testing.T
 	new2 := chain.addBlock(t, new1, 2, 85)
 	source := &oneShotBlockFailure{
 		testChain: chain, failHash: new1.BlockHash(),
-		err: errors.New("temporary replacement block read failure"),
+		err: errTestTransientReplacement,
 	}
 	current := waddrmgr.BlockStamp{
 		Hash: old2.BlockHash(), Height: 2, Timestamp: old2.Header.Timestamp,
@@ -309,6 +350,7 @@ func TestRetryReorgRetriesSameNotificationAfterTransientReadFailure(t *testing.T
 	retry := make(chan time.Time)
 	quit := make(chan struct{})
 	failed := make(chan error, 1)
+
 	var events []chainhash.Hash
 
 	result := make(chan waddrmgr.BlockStamp, 1)
@@ -326,7 +368,9 @@ func TestRetryReorgRetriesSameNotificationAfterTransientReadFailure(t *testing.T
 
 	require.Error(<-failed)
 	require.Empty(events)
+
 	retry <- time.Now()
+
 	best := <-result
 	require.Equal(new2.BlockHash(), best.Hash)
 	require.Equal([]chainhash.Hash{
@@ -337,6 +381,7 @@ func TestRetryReorgRetriesSameNotificationAfterTransientReadFailure(t *testing.T
 func assertReorgEvents(t *testing.T, chain *testChain,
 	oldTip, newTip *wire.MsgBlock, expectedDisconnects,
 	expectedConnects []*wire.MsgBlock) {
+
 	t.Helper()
 	require := require.New(t)
 
@@ -345,7 +390,9 @@ func assertReorgEvents(t *testing.T, chain *testChain,
 		hash      chainhash.Hash
 		height    int32
 	}
+
 	var events []event
+
 	current := waddrmgr.BlockStamp{
 		Hash:      oldTip.BlockHash(),
 		Height:    chain.heights[oldTip.BlockHash()],
@@ -365,8 +412,10 @@ func assertReorgEvents(t *testing.T, chain *testChain,
 	)
 	require.NoError(err)
 
-	var gotDisconnects, gotConnects []chainhash.Hash
-	var gotEvents []event
+	gotDisconnects := make([]chainhash.Hash, 0, len(expectedDisconnects))
+	gotConnects := make([]chainhash.Hash, 0, len(expectedConnects))
+	gotEvents := make([]event, 0, len(events))
+
 	for _, item := range events {
 		gotEvents = append(gotEvents, item)
 		if item.connected {
@@ -376,22 +425,29 @@ func assertReorgEvents(t *testing.T, chain *testChain,
 		}
 	}
 
-	var wantDisconnects, wantConnects []chainhash.Hash
+	wantDisconnects := make([]chainhash.Hash, 0, len(expectedDisconnects))
+	wantConnects := make([]chainhash.Hash, 0, len(expectedConnects))
+
 	for _, block := range expectedDisconnects {
 		wantDisconnects = append(wantDisconnects, block.BlockHash())
 	}
+
 	for _, block := range expectedConnects {
 		wantConnects = append(wantConnects, block.BlockHash())
 	}
+
 	require.Equal(wantDisconnects, gotDisconnects)
 	require.Equal(wantConnects, gotConnects)
 	require.Len(gotEvents, len(wantDisconnects)+len(wantConnects))
+
 	for i := range wantDisconnects {
 		require.False(gotEvents[i].connected)
 	}
+
 	for i := len(wantDisconnects); i < len(gotEvents); i++ {
 		require.True(gotEvents[i].connected)
 	}
+
 	require.Equal(newTip.BlockHash(), best.Hash)
 	require.Equal(chain.heights[newTip.BlockHash()], best.Height)
 	require.Equal(newTip.Header.Timestamp, best.Timestamp)

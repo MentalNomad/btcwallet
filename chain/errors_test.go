@@ -7,6 +7,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	errTestReconciliationPending = errors.New("reconciliation pending")
+	errTestUnknownHeight         = errors.New("unknown height")
+	errTestUnknownBlock          = errors.New("unknown block")
+	errTestOneShotBlockRead      = errors.New(
+		"one-shot queue block read failure",
+	)
+	errTestMissingSnapshot      = errors.New("missing chain snapshot")
+	errTestTransientBlockRead   = errors.New("temporary block read failure")
+	errTestTransientReplacement = errors.New(
+		"temporary replacement block read failure",
+	)
+	errTestZMQReceive      = errors.New("receive failed")
+	errTestUnexpectedFrame = errors.New("unexpected frame")
+)
+
 // TestMatchErrStr checks that `matchErrStr` can correctly replace the dashes
 // with spaces and turn title cases into lowercases for a given error and match
 // it against the specified string pattern.

@@ -141,8 +141,10 @@ type Dialer = func(string) (net.Conn, error)
 // If the remote node does not operate on the same bitcoin network as described
 // by the passed chain parameters, the connection will be disconnected.
 func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
-	if cfg == nil || cfg.ChainParams == nil || cfg.ChainParams.GenesisHash == nil {
-		return nil, errors.New("chain parameters required")
+	//nolint:whitespace // Multiline guard for line length.
+	if cfg == nil || cfg.ChainParams == nil ||
+		cfg.ChainParams.GenesisHash == nil {
+		return nil, errChainParamsRequired
 	}
 	clientCfg := &rpcclient.ConnConfig{
 		Host:                 cfg.Host,
@@ -152,12 +154,15 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 		DisableConnectOnNew:  true,
 		DisableTLS:           true,
 		HTTPPostMode:         true,
-		BTGActivationHeight:  copyActivationHeight(cfg.ChainParams.BTGActivationHeight),
+		BTGActivationHeight: copyActivationHeight(
+			cfg.ChainParams.BTGActivationHeight,
+		),
 	}
 	client, err := rpcclient.New(clientCfg, nil)
 	if err != nil {
 		return nil, err
 	}
+
 	transferred := false
 	defer func() {
 		if !transferred {
@@ -170,6 +175,7 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	defer func() {
 		if !transferred {
 			batchClient.Shutdown()
@@ -194,7 +200,9 @@ func NewBitcoindConn(cfg *BitcoindConfig) (*BitcoindConn, error) {
 		return nil, fmt.Errorf("unable to determine if bitcoind is "+
 			"pruned: %w", err)
 	}
-	if err := validateCoreBackend(client, cfg.ChainParams, chainInfo.Pruned); err != nil {
+
+	err = validateCoreBackend(client, cfg.ChainParams, chainInfo.Pruned)
+	if err != nil {
 		return nil, err
 	}
 
@@ -276,6 +284,7 @@ func (c *BitcoindConn) Stop() {
 
 	close(c.quit)
 	c.client.Shutdown()
+
 	if c.batchClient != nil {
 		c.batchClient.Shutdown()
 	}
@@ -289,6 +298,7 @@ func (c *BitcoindConn) Stop() {
 	}
 
 	c.client.WaitForShutdown()
+
 	if c.batchClient != nil {
 		c.batchClient.WaitForShutdown()
 	}
@@ -415,6 +425,7 @@ func getCurrentNet(client *rpcclient.Client,
 	if err != nil {
 		return 0, err
 	}
+
 	return networkForGenesis(hash, params)
 }
 
@@ -427,11 +438,10 @@ func networkForGenesis(hash *chainhash.Hash,
 	params *chaincfg.Params) (wire.BitcoinNet, error) {
 
 	if hash == nil {
-		return 0, errors.New("missing genesis hash")
+		return 0, errMissingGenesisHash
 	}
-	if params != nil && params.BTGActivationHeight != nil &&
-		params.GenesisHash != nil && hash.IsEqual(params.GenesisHash) {
 
+	if isBTGGenesis(hash, params) {
 		return params.Net, nil
 	}
 
@@ -449,6 +459,11 @@ func networkForGenesis(hash *chainhash.Hash,
 	default:
 		return 0, fmt.Errorf("unknown network with genesis hash %v", hash)
 	}
+}
+
+func isBTGGenesis(hash *chainhash.Hash, params *chaincfg.Params) bool {
+	return params != nil && params.BTGActivationHeight != nil &&
+		params.GenesisHash != nil && hash.IsEqual(params.GenesisHash)
 }
 
 // NewBitcoindClient returns a bitcoind client using the current bitcoind

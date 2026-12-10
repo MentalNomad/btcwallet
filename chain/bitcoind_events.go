@@ -76,6 +76,7 @@ func NewBitcoindEventSubscriber(cfg *BitcoindConfig, client *rpcclient.Client,
 	if cfg.ChainParams != nil {
 		activationHeight = cfg.ChainParams.BTGActivationHeight
 	}
+
 	return newBitcoindZMQEvents(
 		cfg.ZMQConfig, client, bClient, hasRPC, activationHeight,
 	)

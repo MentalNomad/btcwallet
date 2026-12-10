@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -29,6 +28,58 @@ type queuePollClient struct {
 	fetched  chan chainhash.Hash
 }
 
+func (c *queuePollClient) GetBlockChainInfo() (*btcjson.GetBlockChainInfoResult,
+	error) {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.reads++
+
+	return &btcjson.GetBlockChainInfoResult{
+		Blocks: c.height, BestBlockHash: c.hash.String(),
+	}, nil
+}
+
+func (c *queuePollClient) GetBlockHash(height int64) (*chainhash.Hash, error) {
+	hash, ok := c.heights[height]
+	if !ok {
+		return nil, fmt.Errorf("%w: %d", errTestUnknownHeight, height)
+	}
+
+	return &hash, nil
+}
+
+func (c *queuePollClient) GetBlock(hash *chainhash.Hash) (*wire.MsgBlock,
+	error) {
+
+	c.mu.Lock()
+
+	fail := c.failOnce && *hash == c.failHash
+	if fail {
+		c.failOnce = false
+	}
+
+	c.mu.Unlock()
+
+	if fail {
+		c.failed <- struct{}{}
+		return nil, errTestOneShotBlockRead
+	}
+
+	block, ok := c.blocks[*hash]
+	if !ok {
+		return nil, fmt.Errorf("%w: %v", errTestUnknownBlock, hash)
+	}
+
+	select {
+	case c.fetched <- *hash:
+	default:
+	}
+
+	return block, nil
+}
+
 func (c *queuePollClient) setTip(block *wire.MsgBlock, height int32) {
 	c.mu.Lock()
 	c.height, c.hash = height, block.BlockHash()
@@ -38,52 +89,13 @@ func (c *queuePollClient) setTip(block *wire.MsgBlock, height int32) {
 func (c *queuePollClient) readCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	return c.reads
-}
-
-func (c *queuePollClient) GetBlockChainInfo() (*btcjson.GetBlockChainInfoResult,
-	error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reads++
-	return &btcjson.GetBlockChainInfoResult{
-		Blocks: c.height, BestBlockHash: c.hash.String(),
-	}, nil
-}
-
-func (c *queuePollClient) GetBlockHash(height int64) (*chainhash.Hash, error) {
-	hash, ok := c.heights[height]
-	if !ok {
-		return nil, fmt.Errorf("unknown height %d", height)
-	}
-	return &hash, nil
-}
-
-func (c *queuePollClient) GetBlock(hash *chainhash.Hash) (*wire.MsgBlock,
-	error) {
-	c.mu.Lock()
-	fail := c.failOnce && *hash == c.failHash
-	if fail {
-		c.failOnce = false
-	}
-	c.mu.Unlock()
-	if fail {
-		c.failed <- struct{}{}
-		return nil, errors.New("one-shot queue block read failure")
-	}
-	block, ok := c.blocks[*hash]
-	if !ok {
-		return nil, fmt.Errorf("unknown block %v", hash)
-	}
-	select {
-	case c.fetched <- *hash:
-	default:
-	}
-	return block, nil
 }
 
 func receiveQueueBlock(t *testing.T, ch <-chan *wire.MsgBlock) *wire.MsgBlock {
 	t.Helper()
+
 	select {
 	case block := <-ch:
 		return block
@@ -94,6 +106,8 @@ func receiveQueueBlock(t *testing.T, ch <-chan *wire.MsgBlock) *wire.MsgBlock {
 }
 
 func TestBlockEventHandlerRPCQueueRetryAndBackpressure(t *testing.T) {
+	t.Parallel()
+
 	chain := newTestChain()
 	genesis := chain.addBlock(t, nil, 0, 101)
 	old1 := chain.addBlock(t, genesis, 1, 102)
@@ -110,6 +124,7 @@ func TestBlockEventHandlerRPCQueueRetryAndBackpressure(t *testing.T) {
 		fetched: make(chan chainhash.Hash, 2),
 	}
 	client.setTip(new2, 2)
+
 	events := &bitcoindRPCPollingEvents{
 		cfg:        &PollingConfig{BlockPollingInterval: 5 * time.Millisecond},
 		blockNtfns: make(chan *wire.MsgBlock),
@@ -117,11 +132,14 @@ func TestBlockEventHandlerRPCQueueRetryAndBackpressure(t *testing.T) {
 		quit:       make(chan struct{}),
 	}
 	events.wg.Add(1)
+
 	go events.blockEventHandlerRPCWithClient(client, 2, old2.BlockHash())
 	defer func() {
 		close(events.quit)
+
 		stopped := make(chan struct{})
 		go func() { events.wg.Wait(); close(stopped) }()
+
 		select {
 		case <-stopped:
 		case <-time.After(time.Second):
@@ -134,6 +152,7 @@ func TestBlockEventHandlerRPCQueueRetryAndBackpressure(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("first replacement read was not attempted")
 	}
+
 	select {
 	case hash := <-client.fetched:
 		require.Equal(t, new2.BlockHash(), hash)
@@ -144,6 +163,7 @@ func TestBlockEventHandlerRPCQueueRetryAndBackpressure(t *testing.T) {
 	// Advance the backend; it may not poll the extension before delivering B.
 	client.setTip(new3, 3)
 	reads := client.readCount()
+
 	time.Sleep(50 * time.Millisecond)
 	require.Equal(t, reads, client.readCount(),
 		"handler polled again before queued replacement was delivered")
@@ -151,6 +171,7 @@ func TestBlockEventHandlerRPCQueueRetryAndBackpressure(t *testing.T) {
 		receiveQueueBlock(t, events.BlockNotifications()).BlockHash())
 	require.Equal(t, new3.BlockHash(),
 		receiveQueueBlock(t, events.BlockNotifications()).BlockHash())
+
 	select {
 	case block := <-events.BlockNotifications():
 		t.Fatalf("duplicate notification for %v", block.BlockHash())

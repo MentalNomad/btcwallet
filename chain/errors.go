@@ -24,6 +24,28 @@ var (
 	// the transaction. The wallet must retain its unmined record so a later
 	// canonical-chain decision can examine it before any retry.
 	ErrOutboundDeferred = errors.New("outbound transaction deferred")
+
+	errNilOutboundPermit        = errors.New("nil outbound permit")
+	errOutboundPermitAlreadySet = errors.New(
+		"outbound permit already set or client started",
+	)
+	errReorgPassedGenesis          = errors.New("reorg passed genesis")
+	errCandidateChainPassedGenesis = errors.New(
+		"candidate chain passed genesis",
+	)
+	errReorgBranchesDoNotShareGenesis = errors.New(
+		"reorg branches do not share genesis",
+	)
+	errChainParamsRequired     = errors.New("chain parameters required")
+	errMissingGenesisHash      = errors.New("missing genesis hash")
+	errBTGRequiresUnprunedCore = errors.New(
+		"btg candidate requires an unpruned Core backend",
+	)
+	errCoreGenesisHashMismatch    = errors.New("core raw genesis hash mismatch")
+	errBTGGenesisIdentityMismatch = errors.New(
+		"btg Core raw genesis identity mismatch",
+	)
+	errTrailingRawBlockData = errors.New("trailing raw block data")
 )
 
 // RPCErr represents an error returned by bitcoind's RPC server.

@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"errors"
 	"io"
 	"net"
 	"testing"
@@ -14,8 +13,11 @@ func (zmqTimeoutError) Timeout() bool   { return true }
 func (zmqTimeoutError) Temporary() bool { return true }
 
 func TestHandleZMQReceiveError(t *testing.T) {
+	t.Parallel()
+
 	closedQuit := make(chan struct{})
 	close(closedQuit)
+
 	openQuit := make(chan struct{})
 
 	tests := []struct {
@@ -27,7 +29,7 @@ func TestHandleZMQReceiveError(t *testing.T) {
 		{
 			name:       "shutdown exits",
 			quit:       closedQuit,
-			err:        errors.New("receive failed"),
+			err:        errTestZMQReceive,
 			wantReturn: true,
 		},
 		{
@@ -55,13 +57,15 @@ func TestHandleZMQReceiveError(t *testing.T) {
 		{
 			name:       "transient error retries",
 			quit:       openQuit,
-			err:        errors.New("unexpected frame"),
+			err:        errTestUnexpectedFrame,
 			wantReturn: false,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			got := handleZMQReceiveError(
 				test.quit, rawTxZMQCommand, test.err,
 			)
