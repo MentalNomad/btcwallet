@@ -143,6 +143,13 @@ jobs:
       - name: run ${{ matrix.unit_type }}
         run: make ${{ matrix.unit_type }}
 
+      - name: Test the independent BTG service module
+        if: matrix.unit_type == 'unit-race'
+        working-directory: examples/btgservice
+        env:
+          GOWORK: 'off'
+        run: go test -mod=readonly -race ./...
+
       - name: Send coverage
         uses: shogo82148/actions-goveralls@v1
         if: matrix.unit_type == 'unit-cover'
