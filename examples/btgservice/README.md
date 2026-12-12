@@ -34,13 +34,39 @@ reference build used commit `4ca55feaad7958d24593f0980aca20784eb54ebc`.
 Both tests start a loopback-only daemon with a temporary datadir and P2P
 disabled. One checks BTG and Bitcoin wallet selection against an isolated
 BTG mainnet genesis. The regtest mines through BTG activation with fresh
-keys, watches a deposit leave and
-rejoin the chain, and asks Core to validate and mine two withdrawals. The
-first spends a native witness output and the second spends a wrapped
-witness output. The test checks both mined witnesses.
+keys, watches a deposit leave and rejoin the chain, and asks Core to validate
+and mine two withdrawals. The first spends a native witness output
+and the second spends a wrapped witness output. The test checks both
+mined witnesses.
 
 ```sh
 BTG_TEST_BGOLDD=/absolute/path/to/bgoldd GOWORK=off go test -count=1 -v ./...
 ```
 
 The test uses the main service APIs directly. [Regtest source](regtest_test.go)
+
+## Test local library changes
+
+The checked-in module pins select published commits even when run inside
+a modified checkout. With sibling directories named `btcd` and `btcwallet`,
+run the following from `btcwallet/examples/btgservice` in a POSIX shell.
+The temporary module file selects both local trees for this run.
+
+```sh
+export GOWORK=off
+export BTG_TEST_BGOLDD=/absolute/path/to/bgoldd
+(
+  set -eu
+  root=$(cd ../../.. && pwd -P)
+  tmp=$(mktemp -d)
+  trap 'rm -f "$tmp/service.mod" "$tmp/service.sum" && rmdir "$tmp"' EXIT
+  cp go.mod "$tmp/service.mod"
+  cp go.sum "$tmp/service.sum"
+  for name in btcd btcd/btcutil btcwallet btcwallet/wallet/txauthor btcwallet/wtxmgr
+  do
+    go mod edit -modfile="$tmp/service.mod" \
+      "-replace=github.com/btcsuite/$name=$root/$name"
+  done
+  go test -mod=readonly -modfile="$tmp/service.mod" -count=1 -v ./...
+)
+```

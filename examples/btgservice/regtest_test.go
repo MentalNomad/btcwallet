@@ -190,8 +190,12 @@ func TestCoreDepositsAndWithdrawal(t *testing.T) {
 	rpc, config := startCore(t, &chaincfg.BTGRegressionNetParams)
 	miner, service, recipient := newKey(t), newKey(t), newNestedKey(t)
 	first := mine(t, rpc, 1, miner.address)
-	// Pass the fork at height 2000 and mature the miner's first output.
-	tip := mine(t, rpc, 2010, miner.address)
+	// Keep each generation call below the RPC timeout on slower hosts.
+	// A retry of one large call can mine a second set of blocks.
+	for range 20 {
+		mine(t, rpc, 100, miner.address)
+	}
+	tip := mine(t, rpc, 10, miner.address)
 	header, err := rpc.GetBlockHeader(tip)
 	if err != nil || header.BTG == nil || header.BTG.Height != 2011 || header.BlockHash() != *tip {
 		t.Fatalf("post-fork raw header: %v", err)
