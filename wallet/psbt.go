@@ -213,9 +213,6 @@ func (w *Wallet) FundPsbt(packet *psbt.Packet, keyScope *waddrmgr.KeyScope,
 	var changeTxOut *wire.TxOut
 	if tx.ChangeIndex >= 0 {
 		changeTxOut = tx.Tx.TxOut[tx.ChangeIndex]
-		packet.UnsignedTx.TxOut = append(
-			packet.UnsignedTx.TxOut, changeTxOut,
-		)
 
 		addr, _, _, err := w.ScriptForOutput(changeTxOut)
 		if err != nil {
@@ -229,6 +226,18 @@ func (w *Wallet) FundPsbt(packet *psbt.Packet, keyScope *waddrmgr.KeyScope,
 				"change output: %w", err)
 		}
 
+		// CreateSimpleTx watches its own change. Preselected inputs
+		// bypass it, and the caller may broadcast through another node.
+		if client := w.ChainClient(); len(txIn) > 0 && client != nil {
+			err = client.NotifyReceived([]btcutil.Address{addr.Address()})
+			if err != nil {
+				return 0, fmt.Errorf("watch PSBT change: %w", err)
+			}
+		}
+
+		packet.UnsignedTx.TxOut = append(
+			packet.UnsignedTx.TxOut, changeTxOut,
+		)
 		packet.Outputs = append(packet.Outputs, *changeOutputInfo)
 	}
 
