@@ -117,6 +117,7 @@ func TestBTGWalletTxAuthorForkIDWitnessInputs(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			tx := btgTestInput(t, testCase.prevScript)
+			tx.TxIn[0].SignatureScript = []byte{txscript.OP_TRUE}
 			const amount = btcutil.Amount(10_000)
 			err := AddAllInputScripts(
 				tx, [][]byte{testCase.prevScript}, []btcutil.Amount{amount},
@@ -341,6 +342,8 @@ func TestBTGWalletTxAuthorRejectsUnsupportedInputs(t *testing.T) {
 		},
 		TxOut: []*wire.TxOut{{Value: 1, PkScript: []byte{txscript.OP_TRUE}}},
 	}
+	partialTx.TxIn[0].SignatureScript = []byte{txscript.OP_TRUE}
+	original := partialTx.Copy()
 	if err := AddAllInputScripts(
 		partialTx, [][]byte{nativeScript, p2pkhScript},
 		[]btcutil.Amount{10_000, 10_000},
@@ -349,7 +352,10 @@ func TestBTGWalletTxAuthorRejectsUnsupportedInputs(t *testing.T) {
 		t.Fatal("BTG txauthor accepted a transaction with an unsupported later input")
 	}
 	for i, input := range partialTx.TxIn {
-		if len(input.SignatureScript) != 0 || len(input.Witness) != 0 {
+		before := original.TxIn[i].SignatureScript
+		if !bytes.Equal(input.SignatureScript, before) ||
+			len(input.Witness) != 0 {
+
 			t.Fatalf("BTG txauthor left input %d partially signed after failure", i)
 		}
 	}

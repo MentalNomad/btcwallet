@@ -241,6 +241,9 @@ func AddAllInputScripts(tx *wire.MsgTx, prevPkScripts [][]byte,
 		if btgSigning {
 			switch {
 			case txscript.IsPayToWitnessPubKeyHash(pkScript):
+				// Native witness spends require an empty scriptSig even
+				// when the caller is re-signing an existing transaction.
+				inputs[i].SignatureScript = nil
 				if err := spendWitnessKeyHash(
 					inputs[i], pkScript, int64(inputValues[i]),
 					chainParams, secrets, signingTx, hashCache, i, true,
