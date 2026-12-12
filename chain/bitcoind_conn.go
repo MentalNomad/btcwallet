@@ -278,23 +278,37 @@ func (c *BitcoindConn) Stop() {
 		return
 	}
 
+	close(c.quit)
+
+	// Stop removes the client from the map. Snapshot it under the delivery
+	// lock, then release the lock before stopping any clients.
+	c.rescanClientsMtx.Lock()
+
+	clients := make([]*BitcoindClient, 0, len(c.rescanClients))
 	for _, client := range c.rescanClients {
+		clients = append(clients, client)
+	}
+
+	c.rescanClientsMtx.Unlock()
+
+	for _, client := range clients {
 		client.Stop()
 	}
 
-	close(c.quit)
-	c.client.Shutdown()
-
-	if c.batchClient != nil {
-		c.batchClient.Shutdown()
-	}
-
+	// Pollers may still be awaiting individual responses from a batch.
+	// Let them finish before shutting down either RPC transport.
 	if err := c.events.Stop(); err != nil {
 		log.Errorf("error shutting down bitcoind events: %w", err)
 	}
 
 	if c.prunedBlockDispatcher != nil {
 		c.prunedBlockDispatcher.Stop()
+	}
+
+	c.client.Shutdown()
+
+	if c.batchClient != nil {
+		c.batchClient.Shutdown()
 	}
 
 	c.client.WaitForShutdown()
@@ -498,6 +512,12 @@ func (c *BitcoindConn) NewBitcoindClient() *BitcoindClient {
 func (c *BitcoindConn) AddClient(client *BitcoindClient) {
 	c.rescanClientsMtx.Lock()
 	defer c.rescanClientsMtx.Unlock()
+
+	if atomic.LoadInt32(&c.stopped) != 0 ||
+		atomic.LoadInt32(&client.stopped) != 0 {
+
+		return
+	}
 
 	c.rescanClients[client.id] = client
 }

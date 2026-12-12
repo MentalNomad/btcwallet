@@ -1,7 +1,7 @@
 # Bitcoin Gold wallet libraries for Go
 
-The `btg-service` branch packages the Core backend, transaction store and
-withdrawal signer used by BTG Lightning. A Go service can watch addresses with
+This fork packages the Core backend, transaction store and withdrawal
+signer adapted for BTG Lightning. A Go service can watch addresses with
 `chain.BitcoindClient`, consume confirmed outputs and disconnect notifications,
 and sign native or nested P2WPKH withdrawals with `txauthor.AddAllInputScripts`.
 The service supplies each input's previous script and integer satoshi amount.
@@ -13,13 +13,39 @@ main module so every dependency uses the same transaction and address types.
 [Service example and setup](examples/btgservice/)
 
 The Lightning adapter at `77bdddda` descends from the upstream v0.16.19
-maintenance line at `f2c79d77`. Upstream v0.18.1 uses btcd's v2 type graph.
+maintenance line at `f2c79d77`. Upstream v0.19.0 uses btcd's v2 types,
+context-based wallet APIs and a new chain-event subscription interface.
 This fork keeps the wallet's existing database and Go APIs and backports the
 upstream change that cleanly stops Core ZMQ receive loops. It also propagates
 failed watch registrations and commits BTG input signatures only after all
-inputs sign successfully. [Upstream wallet tag](https://github.com/btcsuite/btcwallet/tree/v0.18.1) · [ZMQ change](https://github.com/btcsuite/btcwallet/commit/c7fd8463)
+inputs sign successfully. [Upstream wallet release notes](https://github.com/btcsuite/btcwallet/blob/v0.19.0/docs/releases/v0.19.0.md) · [ZMQ change](https://github.com/btcsuite/btcwallet/commit/c7fd8463)
 
-The service libraries require Go 1.26 or newer. CI uses Go 1.27.5.
+This candidate serializes initial watch setup, lets the event subscriber
+finish polling before closing its RPC clients, and clears stale script data
+when re-signing native witness inputs. For preselected PSBT inputs, a
+connected wallet registers change before returning the funded packet.
+LND's BTG WalletKit funding RPC remains gated. [Upstream change registration](https://github.com/btcsuite/btcwallet/commit/6e36c2e67d6c328d1257a90ee0229146d3180f34)
+
+## Build and test the BTG libraries
+
+Use Go 1.26 or later. CI uses Go 1.27.5. From the wallet checkout, run
+the focused tests for the Core adapter, reorg handling, stopped-wallet
+snapshots and withdrawal signer.
+
+```sh
+export GOWORK=off
+go build ./chain ./wallet
+go test -count=1 -run 'TestBTG|TestNotifyMethods|TestProcessReorg|TestRetryReorg|TestBlockPollState' ./chain
+go test -count=1 -run 'TestFundPsbt|TestSnapshotUnmined|TestDisconnectBlock|TestBTG' ./wallet
+go test -C wallet/txauthor -count=1 ./...
+go test -C wtxmgr -count=1 ./...
+```
+
+The service example's checked-in pins select the published modules. Follow
+its local checkout instructions to test candidate libraries with Core.
+The test covers live deposits and a same-height replacement. LND restart
+and recovery require separate tests on the selected daemon build.
+[Core integration instructions](examples/btgservice/README.md)
 
 ## Upstream btcwallet
 

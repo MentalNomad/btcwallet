@@ -39,8 +39,9 @@ type BitcoindClient struct {
 	outboundMu     sync.RWMutex
 	outboundPermit OutboundPermit
 
-	// notifyBlocks signals whether the client is sending block
-	// notifications to the caller. This must be used atomically.
+	// Serialize first registration. Other callers must wait for setup to
+	// succeed or retry it themselves. Event readers only need the flag.
+	notifyMu     sync.Mutex
 	notifyBlocks uint32
 
 	started int32 // To be used atomically.
@@ -570,10 +571,14 @@ func (c *BitcoindClient) NotifyTx(txids []chainhash.Hash) error {
 //
 // NOTE: This is part of the chain.Interface interface.
 func (c *BitcoindClient) NotifyBlocks() error {
-	// We'll guard the goroutine being spawned below by the notifyBlocks
-	// variable we'll use atomically. We'll make sure to reset it in case of
-	// a failure before spawning the goroutine so that it can be retried.
-	if !atomic.CompareAndSwapUint32(&c.notifyBlocks, 0, 1) {
+	c.notifyMu.Lock()
+	defer c.notifyMu.Unlock()
+
+	if c.shuttingDown() {
+		return ErrBitcoindClientShuttingDown
+	}
+
+	if c.shouldNotifyBlocks() {
 		return nil
 	}
 
@@ -582,12 +587,11 @@ func (c *BitcoindClient) NotifyBlocks() error {
 	// don't detect a new notified block as a potential reorg.
 	bestHash, bestHeight, err := c.GetBestBlock()
 	if err != nil {
-		atomic.StoreUint32(&c.notifyBlocks, 0)
 		return fmt.Errorf("unable to retrieve best block: %w", err)
 	}
+
 	bestHeader, err := c.GetBlockHeaderVerbose(bestHash)
 	if err != nil {
-		atomic.StoreUint32(&c.notifyBlocks, 0)
 		return fmt.Errorf("unable to retrieve header for best block: "+
 			"%w", err)
 	}
@@ -598,12 +602,18 @@ func (c *BitcoindClient) NotifyBlocks() error {
 	c.bestBlock.Timestamp = time.Unix(bestHeader.Time, 0)
 	c.bestBlockMtx.Unlock()
 
-	// Include the client in the set of rescan clients of the backing
-	// bitcoind connection in order to receive ZMQ event notifications for
-	// new blocks and transactions.
-	c.chainConn.AddClient(c)
+	// Stop may have run while the RPCs were pending. Serialize publication
+	// and the wait group increment with removal from the connection.
+	c.chainConn.rescanClientsMtx.Lock()
+	defer c.chainConn.rescanClientsMtx.Unlock()
 
+	if c.shuttingDown() {
+		return ErrBitcoindClientShuttingDown
+	}
+
+	c.chainConn.rescanClients[c.id] = c
 	c.wg.Add(1)
+	atomic.StoreUint32(&c.notifyBlocks, 1)
 	go c.ntfnHandler()
 
 	return nil
@@ -1797,4 +1807,9 @@ func (c *BitcoindClient) updateWatchedFilters(update any) {
 			c.watchedTxs[*txid] = struct{}{}
 		}
 	}
+}
+
+func (c *BitcoindClient) shuttingDown() bool {
+	return atomic.LoadInt32(&c.stopped) != 0 ||
+		atomic.LoadInt32(&c.chainConn.stopped) != 0
 }
