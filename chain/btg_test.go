@@ -8,13 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/rpcclient"
 	"github.com/btcsuite/btcd/wire"
+	"github.com/stretchr/testify/require"
 )
 
 // Core fixtures are the independently checked wire/testdata/btg_headers.json
@@ -133,10 +136,21 @@ func TestNetworkForSharedBTGMainnetGenesis(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // Cases intentionally share the live client and server.
 func TestNotifyMethodsReturnBlockSetupFailure(t *testing.T) {
+	t.Parallel()
+
+	var first sync.Once
+
+	pending := make(chan struct{})
+	resume := make(chan struct{})
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,
 		r *http.Request) {
+
+		first.Do(func() {
+			close(pending)
+			<-resume
+		})
 
 		var request struct {
 			ID interface{} `json:"id"`
@@ -178,6 +192,8 @@ func TestNotifyMethodsReturnBlockSetupFailure(t *testing.T) {
 	}
 	btcClient := conn.NewBitcoindClient()
 
+	checkPendingWatch(t, btcClient, pending, resume)
+
 	checks := []struct {
 		name string
 		call func() error
@@ -192,18 +208,140 @@ func TestNotifyMethodsReturnBlockSetupFailure(t *testing.T) {
 			return btcClient.NotifyTx(nil)
 		}},
 	}
-	//nolint:paralleltest // Notification state is shared across these cases.
-	for _, check := range checks {
-		t.Run(check.name, func(t *testing.T) {
-			err := check.call()
-			if err == nil || !strings.Contains(err.Error(), "offline") {
-				t.Fatalf("notification setup error = %v, want RPC error", err)
-			}
 
-			if btcClient.shouldNotifyBlocks() {
-				t.Fatal("failed notification setup left notifications active")
-			}
-		})
+	for _, check := range checks {
+		require.ErrorContains(t, check.call(), "offline", check.name)
+		require.False(t, btcClient.shouldNotifyBlocks(), check.name)
+	}
+
+	btcClient.Stop()
+	require.ErrorIs(t, btcClient.NotifyTx(nil), ErrBitcoindClientShuttingDown)
+}
+
+// Hold the first RPC open until the second watch installs its filter.
+func checkPendingWatch(t *testing.T, client *BitcoindClient,
+	pending <-chan struct{}, resume chan struct{}) {
+
+	t.Helper()
+
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+
+	const timeout = 10 * time.Second
+
+	results := make(chan error, 2)
+	go func() { results <- client.NotifyReceived(nil) }()
+
+	select {
+	case <-pending:
+	case <-time.After(timeout):
+		t.Fatal("first registration never reached Core")
+	}
+
+	op := wire.OutPoint{Index: 1}
+	go func() { results <- client.NotifySpent([]*wire.OutPoint{&op}) }()
+
+	require.Eventually(t, func() bool {
+		client.watchMtx.RLock()
+		defer client.watchMtx.RUnlock()
+
+		_, found := client.watchedOutPoints[op]
+
+		return found
+	}, timeout, time.Millisecond)
+	require.False(t, client.shouldNotifyBlocks())
+	release()
+
+	for range 2 {
+		select {
+		case err := <-results:
+			require.ErrorContains(t, err, "offline")
+		case <-time.After(timeout):
+			t.Fatal("registration blocked after Core returned")
+		}
+	}
+}
+
+type drainingEvents struct {
+	BitcoindEvents
+
+	batch   *rpcclient.Client
+	stopped bool
+	err     error
+}
+
+// Finish a mempool poll as the subscriber drains its event loop.
+func (e *drainingEvents) Stop() error {
+	e.stopped = true
+	pending := e.batch.GetRawMempoolAsync()
+
+	e.err = e.batch.Send()
+	if e.err == nil {
+		_, e.err = pending.Receive()
+	}
+
+	return e.err
+}
+
+func TestBTGDrainEventsBeforeRPCShutdown(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,
+		r *http.Request) {
+
+		var batch []struct {
+			ID uint64 `json:"id"`
+		}
+
+		err := json.NewDecoder(r.Body).Decode(&batch)
+		if err != nil || len(batch) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"id": batch[0].ID, "result": []string{}, "error": nil,
+		}})
+	}))
+	defer server.Close()
+
+	cfg := &rpcclient.ConnConfig{
+		Host:         strings.TrimPrefix(server.URL, "http://"),
+		HTTPPostMode: true,
+		DisableTLS:   true,
+		Pass:         "test",
+	}
+	client, err := rpcclient.New(cfg, nil)
+	require.NoError(t, err)
+
+	defer client.Shutdown()
+
+	batch, err := rpcclient.NewBatch(cfg)
+	require.NoError(t, err)
+
+	defer batch.Shutdown()
+
+	events := &drainingEvents{batch: batch}
+	conn := &BitcoindConn{
+		client:      client,
+		batchClient: batch,
+		events:      events,
+		quit:        make(chan struct{}),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		conn.Stop()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		require.True(t, events.stopped)
+		require.NoError(t, events.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("pending mempool poll blocked shutdown")
 	}
 }
 

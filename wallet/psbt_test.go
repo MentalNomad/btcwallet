@@ -11,8 +11,10 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
+	"github.com/btcsuite/btcwallet/chain"
 	"github.com/btcsuite/btcwallet/waddrmgr"
 	"github.com/btcsuite/btcwallet/wallet/txrules"
 	"github.com/btcsuite/btcwallet/wallet/txsizes"
@@ -28,6 +30,67 @@ var (
 		"0014e7a43aa41ef6d72dc6baeeaad8362cedf63b79a3",
 	)
 )
+
+type changeWatchClient struct {
+	mockChainClient
+
+	watched []btcutil.Address
+	err     error
+}
+
+func (c *changeWatchClient) NotifyReceived(addrs []btcutil.Address) error {
+	c.watched = append(c.watched, addrs...)
+
+	return c.err
+}
+
+func TestFundPsbtWatchesPreselectedChange(t *testing.T) {
+	t.Parallel()
+
+	w, cleanup := testWalletWithParams(t, &chaincfg.BTGRegressionNetParams)
+	defer cleanup()
+
+	addr, err := w.CurrentAddress(0, waddrmgr.KeyScopeBIP0084)
+	require.NoError(t, err)
+	script, err := txscript.PayToAddrScript(addr)
+	require.NoError(t, err)
+
+	incoming := &wire.MsgTx{
+		TxIn:  []*wire.TxIn{{}},
+		TxOut: []*wire.TxOut{wire.NewTxOut(1000000, script)},
+	}
+	addUtxo(t, w, incoming)
+
+	client := &changeWatchClient{err: chain.ErrBitcoindClientShuttingDown}
+	w.chainClient = client
+	packet := &psbt.Packet{
+		UnsignedTx: &wire.MsgTx{
+			TxIn: []*wire.TxIn{{
+				PreviousOutPoint: wire.OutPoint{Hash: incoming.TxHash()},
+			}},
+		},
+		Inputs: []psbt.PInput{{}},
+	}
+	fund := func() (int32, error) {
+		return w.FundPsbt(packet, &waddrmgr.KeyScopeBIP0084,
+			1, 0, 20000, CoinSelectionLargest)
+	}
+
+	_, err = fund()
+	require.ErrorIs(t, err, client.err)
+	require.Empty(t, packet.UnsignedTx.TxOut)
+	require.Empty(t, packet.Outputs)
+
+	client.err = nil
+	client.watched = nil
+	index, err := fund()
+	require.NoError(t, err)
+	require.EqualValues(t, 0, index)
+	require.Len(t, client.watched, 1)
+	watched, err := txscript.PayToAddrScript(client.watched[0])
+	require.NoError(t, err)
+	require.Equal(t, packet.UnsignedTx.TxOut[index].PkScript, watched)
+}
 
 // TestFundPsbt tests that a given PSBT packet is funded correctly.
 func TestFundPsbt(t *testing.T) {
